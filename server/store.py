@@ -351,6 +351,8 @@ class Store:
                 l.pop("raw", None)
                 lines.append(l)
             m["lines"] = lines
+            m["notes"] = [dict(n) for n in c.execute(
+                "SELECT saw, text FROM notes WHERE drive=? AND mark=? ORDER BY rowid", (m["drive"], m["mark"]))]
             return m
 
     def journal(self):

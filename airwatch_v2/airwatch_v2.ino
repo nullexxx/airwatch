@@ -226,6 +226,7 @@
 #include <algorithm>
 #include <esp_core_dump.h>
 #include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
 #include <Preferences.h>
 
 // Home Wi-Fi details live in secrets.h, next to this file, so they are never
@@ -481,6 +482,7 @@ constexpr size_t   JOURNAL_FILE_MAX           = 128 * 1024;
 #define ALERTS_PENDING_OLD_PATH "/alerts.pending.1"
 #define ALERTS_PENDING_PATH     "/alerts.pending"
 #define SAMPLES_PENDING_PATH    "/samples.pending"
+#define RESETS_PENDING_PATH     "/resets.pending"
 
 // --- Home Wi-Fi maintenance mode (see header) ---
 constexpr uint32_t HOME_SETTLE_MS             = 3000;    // home heard this long before joining
@@ -811,12 +813,9 @@ constexpr size_t NUM_IGNORED_SSID_TARGETS = sizeof(ignoredSsidTargets) / sizeof(
 #ifndef QUIET_ROUTERS
   #define QUIET_ROUTERS ""
 #endif
-// The same, from the review page's Quiet buttons: the builder writes it into
-// build_id.h. Both lists are used.
-#ifndef QUIET_ROUTERS_SERVER
-  #define QUIET_ROUTERS_SERVER ""
-#endif
-constexpr size_t QUIET_ROUTERS_MAX = 64;
+// The review page's Quiet list arrives from the receiver on each arrival
+// home and is kept in QUIET_FILE_PATH. Both lists are used.
+constexpr size_t QUIET_ROUTERS_MAX = 128;
 constexpr float  QUIET_RADIUS_M    = 300.0f;
 struct QuietRouter { uint8_t mac[6]; float lat; float lon; };
 QuietRouter quietRouters[QUIET_ROUTERS_MAX];
@@ -2398,10 +2397,11 @@ static size_t parseQuietRouters(const char* list) {
     if (sscanf(p, "%2x:%2x:%2x:%2x:%2x:%2x@%f,%f%n", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5],
                &lat, &lon, &used) == 8 && used > 0 && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
         numQuietRouters < QUIET_ROUTERS_MAX) {
-      QuietRouter& q = quietRouters[numQuietRouters++];
+      QuietRouter& q = quietRouters[numQuietRouters];
       for (int k = 0; k < 6; ++k) q.mac[k] = static_cast<uint8_t>(m[k]);
       q.lat = lat;
       q.lon = lon;
+      ++numQuietRouters;                  // counted only once complete
       p += used;
     } else {
       ++bad;
@@ -2409,6 +2409,33 @@ static size_t parseQuietRouters(const char* list) {
     while (*p && *p != ';' && *p != '\n') ++p;          // next entry
   }
   return bad;
+}
+
+#define QUIET_FILE_PATH "/quiet.txt"
+// secrets.h QUIET_ROUTERS + the server's list saved on the board. Filled into
+// the table first and then published by setting the count, so the Wi-Fi
+// path never sees a half-written entry.
+static void loadQuietRouters(bool withFile) {
+  numQuietRouters = 0;
+  size_t bad = parseQuietRouters(QUIET_ROUTERS);
+  size_t fromServer = 0;
+#if ENABLE_MARK_LOG
+  if (withFile && markLogReady) {
+    File f = LittleFS.open(QUIET_FILE_PATH, FILE_READ);
+    if (f) {
+      const String text = f.readString();
+      f.close();
+      const size_t before = numQuietRouters;
+      bad += parseQuietRouters(text.c_str());
+      fromServer = numQuietRouters - before;
+    }
+  }
+#endif
+  if (!withFile) return;
+  if (numQuietRouters || bad)
+    Console.printf("[INIT] Quiet routers: %u (%u from the review page; silent only within %.0f m of their spot, "
+                   "with a GPS fix)%s\n", static_cast<unsigned>(numQuietRouters), static_cast<unsigned>(fromServer),
+                   QUIET_RADIUS_M, bad ? " - some entries could not be read, or more than 128" : "");
 }
 
 // Is this address (or a sibling radio of it) currently silenced as a
@@ -2908,6 +2935,46 @@ static void printResetLog();
 // newly installed build; a build that crashed here is never installed again.
 static void markUpdatePending();
 char updateBadBuild[40] = "";
+
+// ============================================================
+// FREEZE WATCHDOG
+// ============================================================
+// The task watchdog normally only checks the idle tasks, so a loop() stuck
+// on the display, Bluetooth or a network call would freeze the board for good
+// (no alerts) without a restart. loop() is watched too: no pass for
+// LOOP_WDT_LISTEN_MS while listening restarts the board ("FROZE"), which also
+// counts toward rolling back a new update. Web modes (parked at home, or the
+// road page) have long legitimate waits - uploads, downloads, updates - so
+// they get LOOP_WDT_WEB_MS.
+constexpr uint32_t LOOP_WDT_LISTEN_MS = 60000;
+constexpr uint32_t LOOP_WDT_WEB_MS    = 300000;
+static bool loopWdtOn = false;
+
+static void loopWatchdog(uint32_t ms) {
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = ms;
+  cfg.idle_core_mask = 0;
+#ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+  cfg.idle_core_mask |= 1U << 0;
+#endif
+#ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+  cfg.idle_core_mask |= 1U << 1;
+#endif
+  cfg.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&cfg) != ESP_OK && esp_task_wdt_init(&cfg) != ESP_OK) {
+    Console.println(F("[INIT] task watchdog not available - loop() not watched"));
+    return;
+  }
+  if (!loopWdtOn) {
+    enableLoopWDT();                     // loop() is now watched; Arduino feeds it every pass
+    loopWdtOn = true;
+  }
+}
+
+static inline void feedLoopWatchdog() {
+  if (loopWdtOn) esp_task_wdt_reset();
+}
+
 static void serviceCore();   // one pass of listening / alerting / hopping (defined near loop())
 
 #if HOME_SYNC
@@ -3286,7 +3353,8 @@ static void eraseMarkLog() {
   LittleFS.remove(JOURNAL_PATH);
   LittleFS.remove(JOURNAL_OLD_PATH);
   LittleFS.remove(SAMPLES_PATH);
-  for (const char* p : {MARKS_PENDING_PATH, ALERTS_PENDING_OLD_PATH, ALERTS_PENDING_PATH, SAMPLES_PENDING_PATH})
+  for (const char* p : {MARKS_PENDING_PATH, ALERTS_PENDING_OLD_PATH, ALERTS_PENDING_PATH, SAMPLES_PENDING_PATH,
+                        RESETS_PENDING_PATH})
     LittleFS.remove(p);   // copies left by a failed upload
   markLogRefreshUsage();
   Console.println(F("[LOG] mark log, alert journal and background samples erased"));
@@ -5568,6 +5636,7 @@ static void roadEnter(uint32_t now) {
     showNotice("NO ROAD WEB", "password < 8 chars", now);
     return;
   }
+  loopWatchdog(LOOP_WDT_WEB_MS);
   Console.printf("[WEB] road access: join Wi-Fi \"%s\" (password = ROAD_AP_PASSWORD), then tap \"Sign in\" or open http://192.168.4.1\n", ROAD_AP_SSID);
   webActiveMagic = WEB_ACTIVE_MAGIC;
   esp_wifi_set_promiscuous(false);
@@ -5590,6 +5659,7 @@ static void roadEnter(uint32_t now) {
 // Stop passive Wi-Fi listening and join the home network. Bluetooth
 // detection, alerts and the mark button carry on.
 static void maintEnter(uint32_t now, const char* why) {
+  loopWatchdog(LOOP_WDT_WEB_MS);         // uploads / updates can legitimately take a while
   Console.printf("[HOME] entering maintenance (%s): joining \"%s\"\n", why, HOME_WIFI_SSID);
   webActiveMagic = WEB_ACTIVE_MAGIC;
   esp_wifi_set_promiscuous(false);
@@ -5769,10 +5839,50 @@ static void uploadOnArrival(uint32_t now) {
          uploadLog(JOURNAL_PATH, ALERTS_PENDING_PATH, "alerts") &&
          uploadLog(SAMPLES_PATH, SAMPLES_PENDING_PATH, "samples");
   }
+  // Crash / brownout history: on its own, so a receiver too old to accept it
+  // never makes the main upload look failed.
+  if (ok) uploadLog(RESET_LOG_PATH, RESETS_PENDING_PATH, "resets");
   markLogRefreshUsage();
   showNotice(ok ? "UPLOADED" : "UPLOAD FAIL", ok ? "logs cleared" : "kept, retry next time", millis());
   if (!ok) audioPlay(JINGLE_MARK_NOTHING, sizeof(JINGLE_MARK_NOTHING) / sizeof(Note),
                      AUDIO_PRIO_BOOT, millis());   // two long beeps: not sent, still on the board
+}
+
+// <receiver>/<path>: UPLOAD_URL without its "/upload".
+static String serverUrl(const char* path) {
+  String url = UPLOAD_URL;
+  const int cut = url.lastIndexOf("/upload");
+  if (cut > 0) url = url.substring(0, cut);
+  url += path;
+  return url;
+}
+
+// The review page's Quiet list: saved on the board when it changed, used at once.
+static void fetchQuietList() {
+  HTTPClient http;
+  http.setTimeout(10000);
+  if (!http.begin(serverUrl("/quiet"))) return;
+  http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
+  const int code = http.GET();
+  const String body = (code == 200) ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    if (code != 404) Console.printf("[QUIET] could not get the review page's quiet list (HTTP %d)\n", code);
+    return;
+  }
+  File f = LittleFS.open(QUIET_FILE_PATH, FILE_READ);
+  const String old = f ? f.readString() : String();
+  if (f) f.close();
+  if (old == body) return;
+  f = LittleFS.open("/quiet.tmp", FILE_WRITE);
+  if (!f) return;
+  const bool wrote = f.print(body) == body.length();
+  f.close();
+  if (!wrote) { LittleFS.remove("/quiet.tmp"); return; }
+  LittleFS.remove(QUIET_FILE_PATH);
+  LittleFS.rename("/quiet.tmp", QUIET_FILE_PATH);
+  loadQuietRouters(true);
+  Console.println(F("[QUIET] review page quiet list updated"));
 }
 
 #if AUTO_UPDATE
@@ -5781,10 +5891,7 @@ static void uploadOnArrival(uint32_t now) {
 // is checked against the MD5 the server sent, and the board reboots into
 // it. Any failure leaves this firmware running untouched.
 static void checkForUpdate(uint32_t now) {
-  String url = UPLOAD_URL;
-  const int cut = url.lastIndexOf("/upload");
-  if (cut > 0) url = url.substring(0, cut);
-  url += "/firmware?have=";
+  String url = serverUrl("/firmware?have=");
   url += AIRWATCH_BUILD;
   if (updateBadBuild[0]) { url += "&bad="; url += updateBadBuild; }   // shown on the review page
   HTTPClient http;
@@ -5821,6 +5928,7 @@ static void checkForUpdate(uint32_t now) {
   showNotice("UPDATING", build.c_str(), now);
   refreshDisplay(true);
   uploadPause();
+  Update.onProgress([](size_t, size_t) { feedLoopWatchdog(); });
   bool ok = Update.begin(static_cast<size_t>(len), U_FLASH);
   if (ok) {
     Update.setMD5(md5.c_str());
@@ -5887,6 +5995,7 @@ static void maintTick(uint32_t now) {
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
         uploadOnArrival(now);
+        fetchQuietList();
 #if AUTO_UPDATE
         checkForUpdate(millis());
 #endif
@@ -6055,8 +6164,10 @@ static void updateGuardTick(uint32_t now) {
   if (p.begin("upd", false)) {
     p.putBool("pending", false);
     p.putUChar("crashes", 0);
+    p.remove("bad");                     // a newer build works: the server has moved past the bad one
     p.end();
   }
+  updateBadBuild[0] = '\0';
   Console.printf("[UPDATE] build %s ran %lu min without a crash: kept\n", AIRWATCH_BUILD,
                  static_cast<unsigned long>(UPDATE_PROVEN_MS / 60000UL));
 }
@@ -6119,7 +6230,9 @@ static void resetReportSave() {
   if (size > RESET_LOG_MAX) LittleFS.remove(RESET_LOG_PATH);
   f = LittleFS.open(RESET_LOG_PATH, FILE_APPEND);
   if (!f) return;
-  f.printf("drive=%lu %s\n", static_cast<unsigned long>(bootCount), lastResetText);
+  char when[24] = "";
+  if (clockValid()) isoTime(when, sizeof(when), time(nullptr));
+  f.printf("drive=%lu%s%s %s\n", static_cast<unsigned long>(bootCount), when[0] ? " time=" : "", when, lastResetText);
   f.close();
 #endif
 }
@@ -6223,14 +6336,7 @@ void setup() {
   if (!validateSignatureDatabases()) {
     fatalInitError("Database sanity check failed");
   }
-  {                                    // before capture starts
-    numQuietRouters = 0;
-    const size_t bad = parseQuietRouters(QUIET_ROUTERS) + parseQuietRouters(QUIET_ROUTERS_SERVER);
-    if (numQuietRouters || bad)
-      Console.printf("[INIT] Quiet routers: %u (silent only within %.0f m of their spot, with a GPS fix)%s\n",
-                     static_cast<unsigned>(numQuietRouters), QUIET_RADIUS_M,
-                     bad ? " - some entries could not be read, or more than the 64 allowed" : "");
-  }
+  loadQuietRouters(false);             // secrets.h now; the saved server list once storage is up
 #if HOME_SYNC && defined(HOME_WIFI_BSSID)
   parseHomeBssids(HOME_WIFI_BSSID);   // read by the capture callback: fill it before promiscuous mode
 #endif
@@ -6296,6 +6402,7 @@ void setup() {
   display.println(F("Preparing log..."));   // first boot formats the flash: can take ~10 s
   display.display();
   markLogBegin();
+  loadQuietRouters(true);
   if (!markLogReady) {
     Console.println(F("[INIT] Mark log storage failed - marks will not be saved"));
     showNotice("LOG FAILED", "marks will not save", millis());
@@ -6363,6 +6470,7 @@ void setup() {
 #else
   Console.println(F("[INIT] Home Wi-Fi maintenance: off (no secrets.h)"));
 #endif
+  loopWatchdog(LOOP_WDT_LISTEN_MS);
   Console.printf("[INIT] Firmware build %s (compiled %s %s)%s\n", AIRWATCH_BUILD, __DATE__, __TIME__,
                 AUTO_UPDATE ? ", updates itself from the log server" : "");
   Console.println(F("\n[INIT] Passive monitor operational"));
@@ -6419,6 +6527,7 @@ void setup() {
 // alert decisions and channel hopping. loop() calls it every pass; the mark
 // log dump calls it between chunks so the monitor is never deaf.
 static void serviceCore() {
+  feedLoopWatchdog();          // long jobs that keep calling this (log dumps) are alive
   gpsPoll();
   uint32_t now = millis();
 

@@ -323,6 +323,9 @@ that machine. Often the board is on a separate IoT network or VLAN that isn't
 allowed to connect into your main network. Allow the board's address to reach
 the receiver on TCP port 8077, or run the receiver on the board's network.
 
+The board also sends its record of crashes and power dips (shown on the
+Overview), and fetches the review page's quiet list.
+
 Besides marks and alerts, the board also sends **background samples**: every 5
 minutes while driving it silently saves a snapshot like a mark, without sound or
 a button press. These are the "normal traffic" the signature finder compares
@@ -333,13 +336,13 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 
 | Tab | Shows |
 |---|---|
-| Overview | totals: drives, marks, confirmed, missed, false alarms |
-| Marks | every mark, newest first; click one to see everything heard, with vendor names, when each device was first and last heard, and how often it turns up elsewhere (click any column to sort) |
+| Overview | totals: drives, marks, confirmed, missed, false alarms; firmware build and updates; crashes and power dips the board reported; dropped frames |
+| Marks | every mark, newest first; click one to fix a mis-tap (Police / Nothing) or add a note, and to see everything heard, with vendor names, when each device was first and last heard, and how often it turns up elsewhere (click any column to sort) |
 | Police sightings | for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, police-type vendor, and not home or store Wi-Fi |
 | Signature finder | every logged detail (network names, names devices searched for, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add |
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
-| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the builder compiles it in and the board gets it on its next arrival. Anything heard at a mark where you saw police can't be quieted (a patrol car parked in the same place every day looks just like a building) |
+| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. Anything heard at a mark where you saw police can't be quieted (a patrol car parked in the same place every day looks just like a building) |
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 
@@ -466,7 +469,7 @@ The signature tables are near the top of `airwatch_v2.ino`:
 | `bleCompanyTargets`, `bleServiceTargets`, `bleNameTargets` | Bluetooth |
 | `ignoredSsidTargets` | Fire, EMS, transit and school fleets (silenced) |
 | `quietSsidTargets` | factory-named branch or kiosk routers: silent, but saved in marks and the journal |
-| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed, each as `MAC@lat,lon;`, in addition to the review page's Quiet list (`data/quiet_routers.txt`). Silent (still logged) only within 300 m of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
+| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed, each as `MAC@lat,lon;`, in addition to the review page's Quiet list (`data/quiet_routers.txt`, fetched by the board on arrival; 128 in total). Silent (still logged) only within 300 m of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
 
 Some signatures are built into the code rather than a table:
 - the Axon body-camera tag (`AXON_BWC_TAG`);
@@ -502,7 +505,7 @@ Add the `airwatch-builder` service (it is already in
 
 1. Every 30 minutes the builder checks this GitHub repository. When the
    firmware (`airwatch_v2/`) has changed, it builds it on your server. Changes
-   to your `secrets.h` or to the quiet list are picked up within a minute.
+   to your `secrets.h` are picked up within a minute.
 2. It keeps only the newest build, in `data/firmware/`.
 3. Each time the board gets home, after the upload it asks the receiver for
    the newest build. If it differs from its own, it downloads it, checks the
@@ -513,7 +516,8 @@ Add the `airwatch-builder` service (it is already in
    switches back to the previous firmware, which is still in the other slot.
    It never installs that build again; the next commit gets a new name. The
    review page Overview says when this happened. Brownouts (the car supply
-   dipping) don't count as crashes.
+   dipping) don't count as crashes. A freeze does: if the main loop stops for
+   60 s while listening (5 min in home mode), the board restarts itself.
 
 The build name is the commit of the last firmware change plus 4 characters
 from `secrets.h`, e.g. `2ae04f6.9c1d`. The Status tab on the board, the boot

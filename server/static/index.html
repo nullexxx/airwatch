@@ -38,7 +38,7 @@ svg.tl{display:block}svg.tl .ax{stroke:var(--line)}svg.tl text{fill:var(--mute);
 </head>
 <body>
 <header>
-<h1>AirWatch Review</h1>
+<h1>AirWatch Review <button id="refresh" title="Load everything again" style="font-size:13px;padding:3px 10px;margin-left:8px;vertical-align:middle;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px">refresh</button></h1>
 <nav id="nav"></nav>
 </header>
 <main>
@@ -61,6 +61,12 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const get=async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+": "+r.status);return r.json()};
 const post=async(u,body)=>{const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-AirWatch":"1"},body:JSON.stringify(body)});
  if(!r.ok)throw new Error(await r.text());return r.json()};
+// Same rule as the board's macsAreSiblings(): another radio of the same router.
+const sib=(a,b)=>{const x=a.split(":").map(h=>parseInt(h,16)),y=b.split(":").map(h=>parseInt(h,16)),d=x[5]-y[5];
+ if(x.slice(0,5).join()===y.slice(0,5).join())return d!==0&&d>=-7&&d<=7;
+ if(x.slice(1,5).join()!==y.slice(1,5).join())return false;
+ return x[0]!==y[0]&&((x[0]|y[0])&2)!==0&&d>=-7&&d<=7};
+const distM=(a,b,c,d)=>{const dy=(a-c)*111320,dx=(b-d)*111320*Math.cos(a*Math.PI/180);return Math.sqrt(dx*dx+dy*dy)};
 const when=t=>t?new Date(t).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
 const kindTag=k=>`<span class="tag k-${k}">${KIND[k]||k}</span>`;
 const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t)}</span>`;
@@ -90,11 +96,12 @@ function show(id){
   if(id==="map-tab"&&window._map)setTimeout(()=>_map.invalidateSize(),50);
 }
 $("#nav").innerHTML=TABS.map(([id,l])=>`<button data-t="${id}">${l}</button>`).join("");
+$("#refresh").onclick=()=>{for(const k in loaded)delete loaded[k];const id=(location.hash||"#overview").slice(1);show(TABS.some(t=>t[0]===id)?id:"overview")};
 $("#nav").onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
 
 const LOADERS={
 async overview(){
-  const [s,dr,fw]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware")]),k=s.by_kind||{};
+  const [s,dr,fw,rs]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets")]),k=s.by_kind||{};
   const cur=fw.current,b=fw.builder,bd=fw.board;
   $("#overview").innerHTML=`<div class="stats">
    <div class="stat"><b>${s.drives}</b><span>drives</span></div>
@@ -114,6 +121,10 @@ async overview(){
      ${bd&&bd.bad?`<br><span class="t-HIGH">The board went back to its previous firmware: build ${esc(bd.bad)} crashed after installing, and it won't install that one again.</span><br>`:""}
      ${bd?` The board last checked in ${esc(bd.at)} running <b class="${cur&&bd.have===cur.build?"":"t-LOW"}">${esc(bd.have||"?")}</b>${cur&&bd.have===cur.build?" (current)":cur?" (updates on its next arrival)":""}.`:""}
      ${b?` Builder: ${esc(b.result)} at ${esc(b.at)}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
+   <div class="card"><b>Crashes and power dips</b><p class="msg">Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
+   problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.</p>
+   ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table>`
+   :'<p class="msg">None reported. (Sent on arrival from this firmware version on.)</p>'}</div>
    <div class="card"><b>Dropped frames</b><p class="msg">The board's queues overflowed. <b>Target</b> drops are frames from matching devices
    (they can delay or miss an alert); <b>background</b> drops only thin out marks and samples. Counts are per drive, from power-on.
    If target drops show up regularly, tell Claude: the queue sizes can be raised.</p>
@@ -206,6 +217,8 @@ async repeat(){
 },
 async fixed(){
   const [f,q]=await Promise.all([get("api/fixed"),get("api/quiet")]),quiet=new Set(q.map(e=>e.mac));
+  // quiet through another radio of the same router, listed near this spot (what the board does)
+  const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
   $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 300 m) on different drives: most likely a router on a building,
    not a vehicle. Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
@@ -215,6 +228,7 @@ async fixed(){
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
     <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
+      :viaSib(e)?`<span class="t-QUIET" title="Another radio of the same router is on the quiet list">quiet (via ${esc(viaSib(e).mac)})</span>`
       :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
       :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
@@ -227,6 +241,7 @@ async fixed(){
 },
 async "map-tab"(){
   const d=await get("api/map");
+  if(window._map){window._map.remove();window._map=null}   // refresh: start a fresh map
   const map=window._map=L.map("map");
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
   const col={hit:"#3fb950",miss:"#f85149",false:"#d29922",none:"#6e7681",unknown:"#6e7681"},tcol={HIGH:"#f85149",LOW:"#d29922",ECHO:"#5aa9ff",QUIET:"#5aa9ff"};
@@ -241,7 +256,7 @@ async "map-tab"(){
   const fl=L.layerGroup(d.fixed.map(f=>L.circle([f.lat,f.lon],{radius:Math.max(40,f.spread_m),color:"#a371f7",weight:2,fillOpacity:.1})
     .bindPopup(`Fixed: ${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<br>${esc(f.mac)}<br>drives ${f.drives.join(", ")}`))).addTo(map);
   L.control.layers(null,{"Marks":ml,"Alerts (peak signal)":al,"Fixed routers":fl}).addTo(map);
-  if(pts.length)map.fitBounds(pts,{padding:[30,30],maxZoom:15});else map.setView([37.6,-77.5],11);
+  if(pts.length)map.fitBounds(pts,{padding:[30,30],maxZoom:15});else map.setView([39.8,-98.5],4);
   $("#legend").innerHTML=Object.entries({hit:"confirmed",miss:"missed",false:"false alarm",none:"nothing there"}).map(([k,l])=>`<span><i class="dot" style="background:${col[k]}"></i>${l}</span>`).join("")+
    `<span><i class="dot" style="border:2px solid #d29922"></i>alert, where strongest (dashed: first → last heard)</span><span><i class="dot" style="border:2px solid #a371f7"></i>fixed router</span>`;
 },
@@ -257,10 +272,23 @@ async export(){
     e.target.href="export?drives="+v.join(",")};
 }};
 
+// Fix a mis-tap or add a note: saved on the server, survives a database rebuild.
+function markFix(m){
+  const cur=m.saw_effective,b=(v,l)=>`<button class="b" data-fix="${v}" style="padding:2px 10px;cursor:pointer${cur===v?";outline:2px solid var(--acc)":""}">${l}</button>`;
+  return `<div class="fix" data-drive="${m.drive}" data-mark="${m.mark}" style="margin:6px 0 10px">
+   <b>You said:</b> ${cur==="POLICE"?"police were there":cur==="NOTHING"?"nothing was there":esc(cur||"?")}${cur!==m.saw?` <span class="msg">(corrected; board said ${esc(m.saw)})</span>`:""}
+   &nbsp; ${b("POLICE","Police")} ${b("NOTHING","Nothing")}
+   <input class="fixtext" placeholder="note (optional)" maxlength="200" style="width:220px"> <button class="b" data-fix="" style="padding:2px 10px;cursor:pointer">save note</button>
+   ${(m.notes||[]).filter(n=>n.text).map(n=>`<div class="msg">note: ${esc(n.text)}</div>`).join("")}</div>`}
+document.addEventListener("click",async ev=>{const b=ev.target.closest("[data-fix]");if(!b)return;const box=b.closest(".fix");
+  const text=box.querySelector(".fixtext").value.trim(),saw=b.dataset.fix;if(!saw&&!text)return;b.disabled=true;
+  try{await post("api/note",{drive:+box.dataset.drive,mark:+box.dataset.mark,saw,text});for(const k in loaded)delete loaded[k];
+   b.textContent="saved";setTimeout(()=>show((location.hash||"#overview").slice(1)),400)}
+  catch(err){b.disabled=false;alert("Not saved: "+err.message)}});
 function markDetail(m){
   const al=m.lines.filter(l=>l.kind==="ALERT"||l.kind==="EARLIER"),hd=m.lines.filter(l=>l.kind==="WIFI"||l.kind==="BLE");
   const rel=(at,ms)=>at?`<td data-v="${esc(at)}">${clock(at)}</td>`:`<td data-v="${-(ms??0)}">${ms!=null?Math.round(ms/1000)+" s before":""}</td>`;
-  return `${al.length?`<b>Alerting</b><table>${al.map(l=>`<tr><td>${esc(l.kind)}</td><td>${tier(l.tier)} ${esc(l.label||"")} ${l.ssid?`"${esc(l.ssid)}"`:""}</td>
+  return `${markFix(m)}${al.length?`<b>Alerting</b><table>${al.map(l=>`<tr><td>${esc(l.kind)}</td><td>${tier(l.tier)} ${esc(l.label||"")} ${l.ssid?`"${esc(l.ssid)}"`:""}</td>
    <td class="mono">${esc(l.mac)}</td><td>${esc(l.vendor)}</td><td>best ${l.best??l.rssi}</td><td>${spark(l.tl,260,70,true)}</td><td>${mapLink(l.at_lat,l.at_lon)}</td></tr>`).join("")}</table>`:""}
    <b>Heard in the 30 s before (${hd.length})</b> <span class="msg">Click a column to sort. "Elsewhere" = how many other marks it was heard in.</span>
    <div class="scroll"><table><thead><tr><th class="s">Radio</th><th class="s">Address</th><th class="s">Vendor</th><th class="s">Name</th><th class="s">Signal</th>

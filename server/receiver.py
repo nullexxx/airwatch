@@ -40,7 +40,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STORE = None
 UPLOAD_LOCK = threading.Lock()   # one upload at a time: file names and all-*.log appends
 MAX_BYTES = 16 * 1024 * 1024
-KINDS = {"marks", "alerts", "samples"}
+KINDS = {"marks", "alerts", "samples", "resets"}
 FIRMWARE = os.path.join(DATA, "firmware")
 QUIET = os.path.join(DATA, "quiet_routers.txt")
 QUIET_LOCK = threading.Lock()
@@ -61,6 +61,36 @@ def quiet_read():
         if m:
             out.append({"mac": m.group(1), "lat": float(m.group(2)), "lon": float(m.group(3)),
                         "note": note.strip()})
+    return out
+
+
+def siblings(a, b):
+    """Same rule as the board's macsAreSiblings(): another radio of the same router."""
+    try:
+        x, y = [int(h, 16) for h in a.split(":")], [int(h, 16) for h in b.split(":")]
+    except ValueError:
+        return False
+    d = x[5] - y[5]
+    if x[:5] == y[:5]:
+        return d != 0 and -7 <= d <= 7
+    if x[1:5] != y[1:5]:
+        return False
+    return x[0] != y[0] and bool((x[0] | y[0]) & 2) and -7 <= d <= 7
+
+
+def resets_read():
+    """Crashes / brownouts the board reported (newest first): its resets log, as uploaded."""
+    out = []
+    for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
+        for fn in sorted(os.listdir(os.path.join(DATA, day)), reverse=True):
+            if not fn.endswith("_resets.log"):
+                continue
+            with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
+                for line in reversed(f.read().splitlines()):
+                    if line.strip():
+                        out.append({"uploaded": f"{day} {fn[:2]}:{fn[2:4]}", "line": line.strip()})
+            if len(out) >= 50:
+                return out[:50]
     return out
 
 
@@ -170,6 +200,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/quiet":
             return self.quiet_post()
+        if url.path == "/api/note":
+            return self.note_post()
         if url.path != "/upload":
             return self.reply(404, "not found")
         if not self.token_ok("upload"):
@@ -228,19 +260,63 @@ class Handler(BaseHTTPRequestHandler):
             os.fsync(f.fileno())
         return path
 
-    # ---- quiet list (review page buttons) ----
-    def quiet_post(self):
+    def page_post_body(self):
+        """JSON body of a review-page POST, or None (reply already sent)."""
         # The custom header can't be sent cross-site without a CORS preflight,
-        # which this server never grants: other web pages can't change the list.
+        # which this server never grants: other web pages can't post here.
         if self.headers.get("X-AirWatch") != "1":
-            return self.reply(403, "missing header")
+            self.reply(403, "missing header")
+            return None
         if not self.authorised():
-            return
+            return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            req = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+            return json.loads(self.rfile.read(min(length, 65536)) or b"{}")
         except (ValueError, json.JSONDecodeError):
-            return self.reply(400, "bad request")
+            self.reply(400, "bad request")
+            return None
+
+    # ---- correct a mark / add a note (review page) ----
+    def note_post(self):
+        req = self.page_post_body()
+        if req is None:
+            return
+        try:
+            drive, mark = int(req["drive"]), int(req["mark"])
+        except (KeyError, TypeError, ValueError):
+            return self.reply(400, "need drive and mark")
+        saw = str(req.get("saw") or "").upper()
+        if saw not in ("", "POLICE", "NOTHING"):
+            return self.reply(400, "saw is POLICE or NOTHING")
+        text = re.sub(r'[\r\n"]', " ", str(req.get("text") or ""))[:200].strip()
+        if not saw and not text:
+            return self.reply(400, "nothing to save")
+        # Its own small file, like an upload: it survives a database rebuild.
+        now = datetime.datetime.now()
+        line = (f"#NOTE drive={drive} mark={mark}" + (f" saw={saw}" if saw else "")
+                + (f' text="{text}"' if text else "") + f" at={now.isoformat(timespec='seconds')}\n")
+        folder = os.path.join(DATA, "notes")
+        os.makedirs(folder, exist_ok=True)
+        with UPLOAD_LOCK:
+            path = os.path.join(folder, f"{now.strftime('%Y%m%d-%H%M%S-%f')}_review_marks.log")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(line)
+        STORE.ingest(path)
+        log(f"mark {drive}-{mark} corrected from the review page")
+        return self.json({"ok": True})
+
+    # ---- quiet list for the board (token) ----
+    def quiet_get(self):
+        if not self.token_ok("quiet list"):
+            return
+        body = "".join(f"{e['mac']}@{e['lat']:.5f},{e['lon']:.5f};\n" for e in quiet_read())
+        self.reply(200, body)
+
+    # ---- quiet list (review page buttons) ----
+    def quiet_post(self):
+        req = self.page_post_body()
+        if req is None:
+            return
         with QUIET_LOCK:
             entries = quiet_read()
             if "remove" in req:
@@ -254,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, "need mac, lat, lon")
                 if not QUIET_ENTRY.match(f"{mac}@{lat:.5f},{lon:.5f}") or not (-90 <= lat <= 90 and -180 <= lon <= 180):
                     return self.reply(400, "bad entry")
-                if any(f["mac"] == mac and f.get("at_police") for f in STORE.fixed()):
+                if any(f.get("at_police") and (f["mac"] == mac or siblings(f["mac"], mac)) for f in STORE.fixed()):
                     return self.reply(400, "heard at a mark where you saw police: not quieted")
                 entries = [e for e in entries if e["mac"] != mac]
                 if len(entries) >= 64:
@@ -293,6 +369,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "ok")
         if url.path == "/firmware":         # the board: token, not the page password
             return self.firmware(urllib.parse.parse_qs(url.query))
+        if url.path == "/quiet":
+            return self.quiet_get()
         if not self.authorised():
             return
         q = urllib.parse.parse_qs(url.query)
@@ -302,6 +380,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
             "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
+            "api/resets": resets_read,
         }
         if rel in ("", "index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:
@@ -358,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def index(self):
         rows = []
-        for top in ("all-marks.log", "all-alerts.log", "all-samples.log"):
+        for top in ("all-marks.log", "all-alerts.log", "all-samples.log", "all-resets.log"):
             p = os.path.join(DATA, top)
             if os.path.isfile(p):
                 rows.append(("", top, os.path.getsize(p)))

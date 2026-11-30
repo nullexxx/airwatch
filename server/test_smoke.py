@@ -6,21 +6,21 @@ import logparse
 from store import Store
 from vendors import Vendors
 
-MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 time=2026-11-25T18:29:18Z lat=37.64214 lon=-77.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
-WIFI 00:30:44:B1:F8:1B frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 alerted=LOW
-WIFI 10:74:6F:BB:F1:1A frames=P ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt"
-BLE  00:25:DF:A3:CC:B6 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE
-ALERT 00:30:44:B1:F8:1B tier=LOW src=WIFI rssi=-59 ch=6 ago=1844ms seen=21 in_range_for=14s beeped=yes label="Cradlepoint GW" ssid="GRTC-MT Wifi" best=-55 at=37.64202,-77.49477 mph=32 tl=-80,,-60,-55 from=37.642,-77.495 to=37.6423,-77.4941 why=[PRF_LO|]
-#NOTE drive=7 mark=1 saw=POLICE text="Henrico PD truck"
+MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
+WIFI 00:30:44:12:34:56 frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 alerted=LOW
+WIFI 10:74:6F:00:00:01 frames=P ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt"
+BLE  00:25:DF:00:00:02 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE
+ALERT 00:30:44:12:34:56 tier=LOW src=WIFI rssi=-59 ch=6 ago=1844ms seen=21 in_range_for=14s beeped=yes label="Cradlepoint GW" ssid="GRTC-MT Wifi" best=-55 at=40.64202,-75.49477 mph=32 tl=-80,,-60,-55 from=40.642,-75.495 to=40.6423,-75.4941 why=[PRF_LO|]
+#NOTE drive=7 mark=1 saw=POLICE text="patrol truck"
 """
-SAMPLES = """#SAMPLE drive=8 n=1 type=NO_ALERT uptime=400s heard=1 obs_dropped=0 time=2026-11-26T12:00:00Z lat=37.7 lon=-77.4 mph=45 alerting=NONE
-WIFI AC:91:9B:C6:25:94 frames=BR ch=1 rssi=-70 secs=5 ago=500ms first=20000ms ssid="Verizon_meena"
+SAMPLES = """#SAMPLE drive=8 n=1 type=NO_ALERT uptime=400s heard=1 obs_dropped=0 time=2026-11-26T12:00:00Z lat=40.7 lon=-75.4 mph=45 alerting=NONE
+WIFI AC:91:9B:00:00:03 frames=BR ch=1 rssi=-70 secs=5 ago=500ms first=20000ms ssid="HomeNet_1234"
 """
-ALERTS = """A drive=7 up=467 time=2026-11-25T18:29:02Z tier=LOW src=WIFI mac=00:30:44:B1:F8:1B best=-48 ch=6 dur=32 seen=44 label="Cradlepoint GW" ssid="GRTC-MT Wifi" at=37.64222,-77.49419 mph=8 tl=-70,-60 from=37.642,-77.495 to=37.6423,-77.4941 why=[PRF_LO|]
+ALERTS = """A drive=7 up=467 time=2026-11-25T18:29:02Z tier=LOW src=WIFI mac=00:30:44:12:34:56 best=-48 ch=6 dur=32 seen=44 label="Cradlepoint GW" ssid="GRTC-MT Wifi" at=40.64222,-75.49419 mph=8 tl=-70,-60 from=40.642,-75.495 to=40.6423,-75.4941 why=[PRF_LO|]
 """
 
 marks, notes = logparse.parse_marks(MARKS)
-assert len(marks) == 1 and len(marks[0]["lines"]) == 4 and notes[0]["text"] == "Henrico PD truck"
+assert len(marks) == 1 and len(marks[0]["lines"]) == 4 and notes[0]["text"] == "patrol truck"
 assert marks[0]["lines"][1]["probes"] == ["GRTC-Radio", "govt"]
 assert marks[0]["lines"][3]["tl"] == [-80, None, -60, -55]
 assert logparse.parse_marks(SAMPLES)[0][0]["saw"] == "AUTO"
@@ -87,15 +87,53 @@ with tempfile.TemporaryDirectory() as d:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, None
-    assert post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 37.5, "lon": -77.5, "note": "shop\n#x"}}, header=False)[0] == 403
-    code, q = post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 37.5, "lon": -77.5, "note": "shop\n#x"}})
-    assert code == 200 and q == [{"mac": "00:30:44:AA:BB:CC", "lat": 37.5, "lon": -77.5, "note": "shop  x"}]
-    code, q = post({"add": {"mac": "00:30:44:AA:BB:CC", "lat": 37.6, "lon": -77.6}})
-    assert len(q) == 1 and q[0]["lat"] == 37.6
+    assert post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 40.5, "lon": -75.5, "note": "shop\n#x"}}, header=False)[0] == 403
+    code, q = post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 40.5, "lon": -75.5, "note": "shop\n#x"}})
+    assert code == 200 and q == [{"mac": "00:30:44:AA:BB:CC", "lat": 40.5, "lon": -75.5, "note": "shop  x"}]
+    code, q = post({"add": {"mac": "00:30:44:AA:BB:CC", "lat": 40.6, "lon": -75.6}})
+    assert len(q) == 1 and q[0]["lat"] == 40.6
     assert post({"add": {"mac": "nope", "lat": 1, "lon": 2}})[0] == 400
-    post({"add": {"mac": "D4:13:F8:00:00:01", "lat": 37.1, "lon": -77.1}})
+    post({"add": {"mac": "D4:13:F8:00:00:01", "lat": 40.1, "lon": -75.1}})
     code, q = post({"remove": "00:30:44:aa:bb:cc"})
     assert [e["mac"] for e in q] == ["D4:13:F8:00:00:01"]
     assert json.loads(get("/api/quiet")[1]) == q
+    # the board's copy of the list (token, not the page)
+    assert get("/quiet")[1] == b"D4:13:F8:00:00:01@40.10000,-75.10000;\n"
+    assert get("/quiet", token="nope")[0] == 403
+
+    # crash log upload, shown on the Overview
+    req = urllib.request.Request(base + "/upload?kind=resets&drive=9", data=b"drive=9 time=2026-11-29T10:00:00Z POWER DIPPED (brownout)\n",
+                                 method="POST", headers={"X-AirWatch-Token": "t0ken"})
+    assert urllib.request.urlopen(req).read().startswith(b"OK ")
+    assert "POWER DIPPED" in json.loads(get("/api/resets")[1])[0]["line"]
+
+    # correcting a mark from the review page (kept as its own file, so a rebuild keeps it)
+    day = os.path.join(d, "2026-11-26")
+    os.makedirs(day, exist_ok=True)
+    with open(os.path.join(day, "1_drive7_marks.log"), "w") as f:
+        f.write(MARKS)
+    receiver.STORE.ingest_all()
+    mid = receiver.STORE.marks()[0]["id"]
+    def note(body):
+        req = urllib.request.Request(base + "/api/note", data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-AirWatch": "1"})
+        try:
+            return urllib.request.urlopen(req).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    assert receiver.STORE.mark(mid)["saw_effective"] == "POLICE"
+    assert note({"drive": 7, "mark": 1, "saw": "NOTHING"}) == 200
+    assert receiver.STORE.mark(mid)["saw_effective"] == "NOTHING"
+    assert note({"drive": 7, "mark": 1, "saw": "POLICE", "text": 'it was "there"'}) == 200
+    m = receiver.STORE.mark(mid)
+    assert m["saw_effective"] == "POLICE" and any(n["text"] == "it was  there" for n in m["notes"])
+    assert note({"drive": 7, "mark": 1, "saw": "MAYBE"}) == 400
+    # a rebuilt database keeps the corrections
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "rebuilt", "airwatch.db")
+    rebuilt = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    rebuilt.ingest_all()
+    del os.environ["AIRWATCH_DB"]
+    r = rebuilt.mark(rebuilt.marks()[0]["id"])
+    assert r["saw_effective"] == "POLICE" and any(n["text"] == "it was  there" for n in r["notes"])
     srv.shutdown()
 print("smoke test ok")

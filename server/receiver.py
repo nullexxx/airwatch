@@ -10,11 +10,15 @@ It also hands the board its newest firmware (GET /firmware, built by the
 airwatch-builder container into <data>/firmware/), and serves the review page (marks, alert journal, repeat offenders, map,
 fixed routers, police sightings, export) from an SQLite index of the uploads.
 
+Times people read (file names, its own log, the review page) are US Eastern
+(EST/EDT); the logs themselves keep the board's UTC GPS time.
+
 Standard library only. Settings come from environment variables:
   AIRWATCH_TOKEN        shared secret; must match UPLOAD_TOKEN in secrets.h
   AIRWATCH_DATA         where files go (default /data)
   AIRWATCH_PORT         port to listen on (default 8077)
   AIRWATCH_UI_PASSWORD  optional: password for the review page (user name: any)
+  AIRWATCH_TZ           time zone for everything shown (default America/New_York)
 """
 import base64
 import datetime
@@ -31,6 +35,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from store import Store
 from vendors import Vendors
+
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL = ZoneInfo(os.environ.get("AIRWATCH_TZ", "America/New_York"))   # EST / EDT
+except Exception:          # no time zone data on this machine: fall back to its own clock
+    LOCAL = None
+
+
+def now_local():
+    """The time everything people read uses: US Eastern (EST/EDT) unless AIRWATCH_TZ says otherwise."""
+    return datetime.datetime.now(LOCAL) if LOCAL else datetime.datetime.now().astimezone()
+
 
 TOKEN = os.environ.get("AIRWATCH_TOKEN", "")
 DATA = os.environ.get("AIRWATCH_DATA", "/data")
@@ -80,6 +96,18 @@ def siblings(a, b):
     return x[0] != y[0] and bool((x[0] | y[0]) & 2) and -7 <= d <= 7
 
 
+def eastern_times(text):
+    """time=2026-11-29T22:10:00Z -> time=Nov 29 5:10 PM EST (the zone everything else shows)."""
+    def conv(m):
+        try:
+            t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            t = t.astimezone(LOCAL) if LOCAL else t.astimezone()
+            return "time=" + t.strftime("%b %d %I:%M %p %Z").replace(" 0", " ")
+        except ValueError:
+            return m.group(0)
+    return re.sub(r"time=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", conv, text)
+
+
 def resets_read():
     """Crashes / brownouts the board reported (newest first): its resets log, as uploaded."""
     out = []
@@ -90,7 +118,7 @@ def resets_read():
             with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
                 for line in reversed(f.read().splitlines()):
                     if line.strip():
-                        out.append({"uploaded": f"{day} {fn[:2]}:{fn[2:4]}", "line": line.strip()})
+                        out.append({"uploaded": f"{day} {fn[:2]}:{fn[2:4]}", "line": eastern_times(line.strip())})
             if len(out) >= 50:
                 return out[:50]
     return out
@@ -133,7 +161,7 @@ def firmware_status():
 
 
 def log(msg):
-    print(f"{datetime.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+    print(f"{now_local().strftime('%Y-%m-%d %H:%M:%S %Z')} {msg}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -172,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(FIRMWARE, exist_ok=True)
             with open(os.path.join(FIRMWARE, "board.json.tmp"), "w", encoding="utf-8") as f:
                 json.dump({"have": have, "bad": q.get("bad", [""])[0][:40],
-                           "at": datetime.datetime.now().isoformat(timespec="seconds")}, f)
+                           "at": now_local().isoformat(timespec="seconds")}, f)
             os.replace(os.path.join(FIRMWARE, "board.json.tmp"), os.path.join(FIRMWARE, "board.json"))
         except OSError:
             pass
@@ -241,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"index: could not read {path}: {e}")
 
     def save_upload(self, kind, drive, body):
-        now = datetime.datetime.now()
+        now = now_local()
         day = os.path.join(DATA, now.strftime("%Y-%m-%d"))
         os.makedirs(day, exist_ok=True)
         name = f"{now.strftime('%H%M%S')}_drive{drive}_{kind}.log"
@@ -294,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
         if not saw and not text:
             return self.reply(400, "nothing to save")
         # Its own small file, like an upload: it survives a database rebuild.
-        now = datetime.datetime.now()
+        now = now_local()
         line = (f"#NOTE drive={drive} mark={mark}" + (f" saw={saw}" if saw else "")
                 + (f' text="{text}"' if text else "") + f" at={now.isoformat(timespec='seconds')}\n")
         folder = os.path.join(DATA, "notes")

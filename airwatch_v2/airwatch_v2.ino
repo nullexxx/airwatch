@@ -5192,7 +5192,8 @@ function show(s){if(!document.getElementById(s))s='st';tab=s;document.querySelec
  if(s=='mk'&&!loaded)loadMarks();clearInterval(dvTimer);clearInterval(cnTimer);if(s=='cn'){pollCon();cnTimer=setInterval(pollCon,1500)}if(s=='dv'){loadDev();dvTimer=setInterval(loadDev,5000)}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.s));
 $('#helpb').onclick=()=>show(tab=='hp'?'st':'hp');
-const fmtWhen=iso=>new Date(iso).toLocaleString([], {weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const TZ='America/New_York';   // all times on this page: US Eastern (EST/EDT)
+const fmtWhen=iso=>new Date(iso).toLocaleString('en-US', {timeZone:TZ,weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const mapUrl=(la,lo)=>'https://maps.google.com/?q='+la+','+lo;
 const fmtS=s=>s<90?s+' s':s<5400?Math.round(s/60)+' min':(s/3600).toFixed(1)+' h';
 // ---- status ----
@@ -5205,7 +5206,7 @@ async function status(){try{const j=await (await fetch('/status.json')).json();i
  $('#mute').textContent=j.muted?'Turn sound on':'Mute sounds';
  if(j.dim&&document.activeElement!==$('#dim'))$('#dim').value=j.dim;
  const gp=j.gps||{};const gpsTxt=!gp.seen?'Not connected':gp.fix?'Fix · '+gp.sats+' sats'+(gp.spd!=null?' · '+gp.spd+' mph':''):'Searching · '+gp.sats+' sats';
- const c=[['Sound',j.muted?'Muted':'On'],['Brightness',(j.night?'Dimmed':'Full')+' ('+(j.dim||'auto')+')'],['GPS',gpsTxt],['Clock',j.clock?new Date(j.clock).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}):'Not set (needs a GPS fix)'],['Drive','#'+j.drive],['Marks this drive',j.marks],['Mark storage',j.logPct+'% · '+Math.round(j.logBytes/1024)+' KB'],
+ const c=[['Sound',j.muted?'Muted':'On'],['Brightness',(j.night?'Dimmed':'Full')+' ('+(j.dim||'auto')+')'],['GPS',gpsTxt],['Clock',j.clock?new Date(j.clock).toLocaleString('en-US', {timeZone:TZ,dateStyle:'medium',timeStyle:'short'})+' Eastern':'Not set (needs a GPS fix)'],['Drive','#'+j.drive],['Marks this drive',j.marks],['Mark storage',j.logPct+'% · '+Math.round(j.logBytes/1024)+' KB'],
  ['Alert now',a],['Last alert',l],['Heard (30 s)','Wi-Fi '+j.wifi+' · BLE '+j.ble],['Uptime',fmtS(j.uptime)],
  ['Back to listening in',fmtS(j.idleLeft)+' idle'],['Address',j.ip],['Free memory',Math.round(j.heap/1024)+' KB'],
  ['BLE adverts',j.bleAdverts],['Target frames dropped',(j.drops??0)+' Wi-Fi · '+(j.bleDrops??0)+' Bluetooth',(j.drops||j.bleDrops)?1:0],['Obs dropped',j.obsDrops],['Last restart',j.lastReset||'?',j.lastResetBad]];

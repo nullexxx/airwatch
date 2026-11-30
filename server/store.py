@@ -678,7 +678,9 @@ class Store:
                    "# Each #MARK is a button press (saw=POLICE tap / NOTHING hold; type = whether the detector",
                    "# was alerting). Lines under it are everything heard in the 30 s before it (WIFI/BLE) and what",
                    "# was alerting (ALERT / EARLIER). '# vendor:' comments are added by the server from the IEEE",
-                   "# registry and the Bluetooth company list. 'A' lines are the alert journal.", ""]
+                   "# registry and the Bluetooth company list. 'A' lines are the alert journal.",
+                   "# Times in the lines are UTC (ending in Z) from GPS. The owner reads everything in US Eastern",
+                   "# time (EST, UTC-5; EDT, UTC-4 in summer): please give times in Eastern.", ""]
             for m in c.execute(f"SELECT * FROM marks WHERE drive IN ({q}) AND saw IS NOT 'AUTO' "
                                "ORDER BY time, drive, mark", drives):
                 eff = saw.get((m["drive"], m["mark"]))

@@ -44,12 +44,21 @@ FQBN = "esp32:esp32:XIAO_ESP32S3:PSRAM=opi"
 APP_SLOT = 0x200000          # partitions.csv: each firmware slot is 2 MB
 
 
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL = ZoneInfo(os.environ.get("AIRWATCH_TZ", "America/New_York"))   # EST / EDT
+except Exception:
+    LOCAL = None
+
+
 def now():
-    return datetime.datetime.now().isoformat(timespec="seconds")
+    """US Eastern (EST/EDT), with its offset so the review page reads it right."""
+    t = datetime.datetime.now(LOCAL) if LOCAL else datetime.datetime.now().astimezone()
+    return t.isoformat(timespec="seconds")
 
 
 def log(msg):
-    print(f"{now()} {msg}", flush=True)
+    print(f"{now().replace('T', ' ')} {msg}", flush=True)
 
 
 def run(*cmd, cwd=None, timeout=1800):

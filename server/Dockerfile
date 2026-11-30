@@ -1,4 +1,7 @@
 FROM python:3.12-alpine
+# Time zone data: times shown are US Eastern (AIRWATCH_TZ to change)
+RUN apk add --no-cache tzdata
+ENV TZ=America/New_York
 WORKDIR /app
 COPY *.py ./
 COPY static ./static

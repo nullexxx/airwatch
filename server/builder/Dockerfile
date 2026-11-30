@@ -6,7 +6,7 @@
 FROM debian:bookworm-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git python3 \
+ && apt-get install -y --no-install-recommends ca-certificates curl git python3 tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 ARG ARDUINO_CLI_VERSION=1.3.1
@@ -17,6 +17,7 @@ RUN case "${TARGETARCH:-amd64}" in \
  && curl -fsSL "https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/arduino-cli_${ARDUINO_CLI_VERSION}_${a}.tar.gz" \
     | tar -xz -C /usr/local/bin arduino-cli
 
+ENV TZ=America/New_York
 ENV ESP32_INDEX=https://espressif.github.io/arduino-esp32/package_esp32_index.json
 RUN arduino-cli core update-index --additional-urls "$ESP32_INDEX" \
  && arduino-cli core install esp32:esp32@3.3.12 --additional-urls "$ESP32_INDEX" \

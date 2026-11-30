@@ -362,6 +362,12 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 
+**Times** on the review page, the board's page, the server's own log and the
+upload file names are all US Eastern (EST, or EDT in summer), whatever time
+zone your phone, computer or server is set to. The log files themselves keep
+the board's GPS time in UTC (`...Z`). To use another zone, set `AIRWATCH_TZ`
+(e.g. `America/Chicago`) on both containers.
+
 How it works underneath:
 - Vendor names come from the IEEE registry and the Bluetooth company list, which
   the receiver downloads into `data/vendors/` and refreshes monthly.

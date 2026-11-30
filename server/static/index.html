@@ -38,7 +38,7 @@ svg.tl{display:block}svg.tl .ax{stroke:var(--line)}svg.tl text{fill:var(--mute);
 </head>
 <body>
 <header>
-<h1>AirWatch Review <button id="refresh" title="Load everything again" style="font-size:13px;padding:3px 10px;margin-left:8px;vertical-align:middle;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px">refresh</button></h1>
+<h1>AirWatch Review <span class="msg" style="font-size:12px;font-weight:400">times in Eastern</span> <button id="refresh" title="Load everything again" style="font-size:13px;padding:3px 10px;margin-left:8px;vertical-align:middle;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px">refresh</button></h1>
 <nav id="nav"></nav>
 </header>
 <main>
@@ -68,12 +68,13 @@ const sib=(a,b)=>{const x=a.split(":").map(h=>parseInt(h,16)),y=b.split(":").map
  if(x.slice(1,5).join()!==y.slice(1,5).join())return false;
  return x[0]!==y[0]&&((x[0]|y[0])&2)!==0&&d>=-7&&d<=7};
 const distM=(a,b,c,d)=>{const dy=(a-c)*111320,dx=(b-d)*111320*Math.cos(a*Math.PI/180);return Math.sqrt(dx*dx+dy*dy)};
-const when=t=>t?new Date(t).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
+const TZ="America/New_York";   // every time on this page is US Eastern (EST/EDT), whatever the device is set to
+const when=t=>t?new Date(t).toLocaleString("en-US", {timeZone:TZ,month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
 const kindTag=k=>`<span class="tag k-${k}">${KIND[k]||k}</span>`;
 const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t)}</span>`;
 const mapLink=(la,lo)=>la!=null?`<a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=18/${la}/${lo}">map</a>`:"";
 const loaded={};
-const clock=t=>t?new Date(t).toLocaleTimeString([], {hour:"numeric",minute:"2-digit",second:"2-digit"}):"";
+const clock=t=>t?new Date(t).toLocaleTimeString("en-US", {timeZone:TZ,hour:"numeric",minute:"2-digit",second:"2-digit"}):"";
 // Click a column header to sort (numbers numerically, everything else as text).
 document.addEventListener("click",e=>{const th=e.target.closest("th.s");if(!th)return;const tb=th.closest("table").tBodies[0];
   const i=[...th.parentNode.children].indexOf(th),asc=!th.classList.contains("asc");
@@ -117,11 +118,11 @@ async overview(){
    <b>Police sightings</b> ranks what was heard where you saw police; <b>Fixed routers</b> lists things that alert in the same spot
    every time; <b>Export for Claude</b> makes one file to drop into a chat. Raw uploads: <a href="files">files</a>.</p></div>
    <div class="card"><b>Firmware</b><p class="msg">${cur
-     ?`Newest build: <b>${esc(cur.build)}</b>${cur.message?" &ndash; "+esc(cur.message):""} (built ${esc(cur.built_at||"?")}, ${(cur.size/1024|0)} KB, <a href="firmware/current.bin">download</a>).`
+     ?`Newest build: <b>${esc(cur.build)}</b>${cur.message?" &ndash; "+esc(cur.message):""} (built ${esc(cur.built_at?when(cur.built_at):"?")}, ${(cur.size/1024|0)} KB, <a href="firmware/current.bin">download</a>).`
      :"No build yet: add the airwatch-builder service (README: Automatic firmware updates)."}
      ${bd&&bd.bad?`<br><span class="t-HIGH">The board went back to its previous firmware: build ${esc(bd.bad)} crashed after installing, and it won't install that one again.</span><br>`:""}
-     ${bd?` The board last checked in ${esc(bd.at)} running <b class="${cur&&bd.have===cur.build?"":"t-LOW"}">${esc(bd.have||"?")}</b>${cur&&bd.have===cur.build?" (current)":cur?" (updates on its next arrival)":""}.`:""}
-     ${b?` Builder: ${esc(b.result)} at ${esc(b.at)}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
+     ${bd?` The board last checked in ${esc(when(bd.at))} running <b class="${cur&&bd.have===cur.build?"":"t-LOW"}">${esc(bd.have||"?")}</b>${cur&&bd.have===cur.build?" (current)":cur?" (updates on its next arrival)":""}.`:""}
+     ${b?` Builder: ${esc(b.result)} at ${esc(when(b.at))}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
    <div class="card"><b>Crashes and power dips</b><p class="msg">Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
    problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.</p>
    ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table>`

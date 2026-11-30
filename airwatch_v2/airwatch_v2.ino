@@ -772,7 +772,6 @@ const SSIDTarget ssidTargets[] = {
   {"4RE-",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
   {"4RE_",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
   {"M500-",       "WatchGuard M500?",  CAT_LOW_CONF,  MATCH_PREFIX},
-  {"V300-",       "WatchGuard V300?",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"V700-",       "WatchGuard V700?",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"MP70-",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
   {"MP70_",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
@@ -803,6 +802,7 @@ const IgnoredSSIDTarget ignoredSsidTargets[] = {
   {"AMBULANCE", MATCH_SUBSTRING},
   {"TRANSIT",   MATCH_SUBSTRING},
   {"SCHOOL",    MATCH_SUBSTRING},
+  {"HCPS",      MATCH_WORD},        // Henrico County Public Schools ("HCPS ConnectED" bus Peplinks)
   {"EMS",       MATCH_WORD},
   {"EMT",       MATCH_WORD},
   {"BUS",       MATCH_WORD},
@@ -1914,6 +1914,18 @@ static const SSIDTarget* classifySsid(const char* ssid, bool& ignored, size_t* m
   return match;
 }
 
+// Consumer gear whose WPS data names a police-type maker: Motorola-brand
+// (ARRIS) SURFboard cable modems and gateways say "Motorola" - drives 91
+// and 120 each beeped on an "SBG6700AC-xxxx" modem. Upper case, anywhere in
+// any WPS field (maker, model, device name) cancels the whole WPS match.
+const char* const wpsNotPolice[] = {"SBG", "SB6", "SURFBOARD", "ARRIS"};
+
+static bool wpsIsConsumer(const char* wps) {
+  for (const char* x : wpsNotPolice)
+    if (strstr(wps, x)) return true;
+  return false;
+}
+
 static const WPSTarget* matchWPS(const char* wps, size_t* matchedIndex = nullptr) {
   if (!wps || !*wps) return nullptr;
 
@@ -1981,6 +1993,7 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
         }
 
         size_t subOffset = 4;
+        bool wpsConsumer = false;          // a field named consumer gear (see wpsNotPolice)
         while (subOffset + 4 <= tagLen) {
           const uint16_t attrType = (static_cast<uint16_t>(tagPayload[subOffset]) << 8) |
                                      tagPayload[subOffset + 1];
@@ -2001,6 +2014,7 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
             memcpy(tempAttr, attrVal, copyLen);
             tempAttr[copyLen] = '\0';
             normalizeStringUpper(tempAttr);
+            if (wpsIsConsumer(tempAttr)) wpsConsumer = true;
 
             size_t hitIdx = 0;
             const WPSTarget* match = matchWPS(tempAttr, &hitIdx);
@@ -2014,6 +2028,7 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
           }
           subOffset += 4 + attrLen;
         }
+        if (wpsConsumer && out.wpsMatch && out.wpsMatch->category != CAT_HIGH_CONF) out.wpsMatch = nullptr;
       }
     }
 

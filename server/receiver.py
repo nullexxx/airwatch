@@ -70,6 +70,8 @@ def siblings(a, b):
         x, y = [int(h, 16) for h in a.split(":")], [int(h, 16) for h in b.split(":")]
     except ValueError:
         return False
+    if len(x) != 6 or len(y) != 6:
+        return False
     d = x[5] - y[5]
     if x[:5] == y[:5]:
         return d != 0 and -7 <= d <= 7
@@ -95,8 +97,8 @@ def resets_read():
 
 
 def quiet_write(entries):
-    lines = ["# Quiet routers from the review page. The airwatch-builder compiles these in;",
-             "# each is silent only within 300 m of its spot. MAC@lat,lon  # note"]
+    lines = ["# Quiet routers from the review page. The board fetches this list on each",
+             "# arrival home; each is silent only within 300 m of its spot. MAC@lat,lon  # note"]
     for e in entries[:64]:
         note = re.sub(r"[\r\n#]", " ", e.get("note") or "")[:80].strip()
         lines.append(f"{e['mac']}@{e['lat']:.5f},{e['lon']:.5f}" + (f"  # {note}" if note else ""))

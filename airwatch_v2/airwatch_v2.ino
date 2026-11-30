@@ -5859,6 +5859,7 @@ static String serverUrl(const char* path) {
 
 // The review page's Quiet list: saved on the board when it changed, used at once.
 static void fetchQuietList() {
+  if (!markLogReady) return;             // nowhere to keep it
   HTTPClient http;
   http.setTimeout(10000);
   if (!http.begin(serverUrl("/quiet"))) return;

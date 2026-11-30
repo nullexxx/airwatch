@@ -222,8 +222,8 @@ async fixed(){
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
   $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 300 m) on different drives: most likely a router on a building,
    not a vehicle. Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
-   so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The builder picks the change up within a minute;
-   the board gets it the next time it arrives home.</p><div class="scroll"><table>
+   so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The board fetches the list the next time it arrives home
+   (no rebuild).</p><div class="scroll"><table>
    <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th></th></tr></thead><tbody id="fxb">
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
     <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>

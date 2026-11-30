@@ -2752,6 +2752,7 @@ static void alertTick(uint32_t now) {
         audioLeadLingering = (LINGER_MS != 0) && ((now - d.firstSeen) >= LINGER_MS);
       } else if (audioLead->tier == TIER_LOW && deviceOutranks(d, *audioLead)) {
         audioLead = &d;
+        audioLeadLingering = (LINGER_MS != 0) && ((now - d.firstSeen) >= LINGER_MS);
       }
     }
   }

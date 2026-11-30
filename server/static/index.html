@@ -194,7 +194,7 @@ async journal(){
   const draw=()=>{const q=$("#jq").value.toLowerCase();$("#jt").innerHTML=idx.filter(([a,i,t])=>!q||t.includes(q)).map(([a,i])=>
    `<tr class="click" data-i="${i}"><td data-v="${esc(a.time||"")}">${when(a.time)}<div class="msg">drive ${a.drive}</div></td><td data-v="${esc(a.end||"")}">${clock(a.end)}</td>
     <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}
-    <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" title="Heard together with other police-type gear">cluster</span>':""}</td>
+    <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" style="background:var(--low)" title="Heard together with other police-type gear">cluster</span>':""}</td>
     <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?(a.moved>=1000?(a.moved/1609).toFixed(1)+" mi":a.moved+" m"):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
   $("#jt").onclick=e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
     if(nx&&nx.classList.contains("detail")){nx.remove();return}const a=j.alerts[+tr.dataset.i];const d=document.createElement("tr");d.className="detail";

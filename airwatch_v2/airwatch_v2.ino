@@ -36,8 +36,9 @@
  *   single tick        new ECHO / MINOR target (traffic addressed to a LOW
  *                      prefix, or a drone: Remote ID broadcast or Skydio)
  *   tick-tick ...      heartbeat while a HIGH target is in range
- *                      (LOW targets only beep once when they appear;
- *                      set HEARTBEAT_MIN_TIER = TIER_LOW for their ticks)
+ *                      (LOW targets only beep once when they appear, unless
+ *                      LOW gear of 2+ roles is in range together - a cruiser
+ *                      cluster; HEARTBEAT_MIN_TIER = TIER_LOW ticks for all)
  *                      heartbeat rate = proximity: ~2 s apart when weak,
  *                      ~4 per second when strong
  *   (silence)          nothing in range; it only beeps for a target
@@ -386,6 +387,7 @@ constexpr uint32_t DISPLAY_IDLE_REFRESH_MS    = 1000;
 constexpr uint32_t OLED_I2C_HZ                = 400000;
 constexpr uint32_t STATS_INTERVAL_MS          = 2000;
 constexpr uint32_t CHANNEL_HOP_RETRY_MS       = 50;
+constexpr uint32_t DWELL_EXTEND_MS            = 150;   // once per channel stop, for a new target's name
 
 // Callback-side early RSSI filter (-100 = effectively off)
 constexpr bool    ENABLE_CAPTURE_RSSI_FLOOR   = true;
@@ -764,6 +766,21 @@ const SSIDTarget ssidTargets[] = {
   {"R920-",       "Cradlepoint R920",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"R980-",       "Cradlepoint R980",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"R2100-",      "Cradlepoint R2100", CAT_LOW_CONF,  MATCH_PREFIX},
+  // Unconfirmed factory / fleet name formats (no capture yet): MAYBE only,
+  // and only with the separator, so ordinary names don't match. If the
+  // Signature finder never sees them at police marks, delete them.
+  {"4RE-",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
+  {"4RE_",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
+  {"M500-",       "WatchGuard M500?",  CAT_LOW_CONF,  MATCH_PREFIX},
+  {"V300-",       "WatchGuard V300?",  CAT_LOW_CONF,  MATCH_PREFIX},
+  {"V700-",       "WatchGuard V700?",  CAT_LOW_CONF,  MATCH_PREFIX},
+  {"MP70-",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"MP70_",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"MG90-",       "Sierra MG90?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"MG90_",       "Sierra MG90?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"XR60-",       "Sierra XR60?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"XR80-",       "Sierra XR80?",      CAT_LOW_CONF,  MATCH_PREFIX},
+  {"XR90-",       "Sierra XR90?",      CAT_LOW_CONF,  MATCH_PREFIX},
   // [new] educated guesses, unconfirmed in the field
   {"ARBITRATOR",  "Arbitrator Video",  CAT_LOW_CONF,  MATCH_SUBSTRING},
   {"BODYWORN",    "BodyWorn Cam",      CAT_LOW_CONF,  MATCH_SUBSTRING}
@@ -1100,6 +1117,11 @@ struct TrackedDevice {
   float       fromLon;
   float       toLat;           // ... and last heard
   float       toLon;
+  float       stepLat;         // last point counted into movedM
+  float       stepLon;
+  uint32_t    movedM;          // how far WE drove while hearing it (stationary router: short)
+  bool        cluster;         // was part of a cruiser cluster this encounter (journal)
+  uint8_t     role;            // GEAR_* of its label (cruiser cluster)
 };
 
 // Signal timeline: for each tracked device, its strongest signal in each
@@ -1374,6 +1396,7 @@ uint32_t lastAnnounceAt[4]         = {0};
 bool     announcedOnce[4]          = {false};
 
 volatile uint8_t currentChannel    = 0;
+bool     dwellExtendWanted         = false; // stay longer on this channel once (see noteSighting)
 size_t   channelIndex              = 0;
 
 // ============================================================
@@ -1476,10 +1499,25 @@ static void gpsTag(char* out, size_t cap, uint32_t now, uint32_t agoMs, bool pos
 static inline int8_t* timelineOf(const TrackedDevice& d);
 
 // First and last position it was heard from directly (with a fresh fix).
+// movedM adds up the road covered while it was heard, in steps of 25 m or
+// more so GPS jitter while stopped does not add up. Logged as moved=, to
+// tell a roadside router (a few hundred m) from something moving with you.
 static inline void noteDeviceTrail(TrackedDevice& d) {
-  if (!d.hasTrail) { d.hasTrail = true; d.fromLat = gps.lat; d.fromLon = gps.lon; }
+  if (!d.hasTrail) {
+    d.hasTrail = true;
+    d.fromLat = d.stepLat = gps.lat;
+    d.fromLon = d.stepLon = gps.lon;
+  }
   d.toLat = gps.lat;
   d.toLon = gps.lon;
+  const float dy = (static_cast<float>(gps.lat) - d.stepLat) * 111320.0f;
+  const float dx = (static_cast<float>(gps.lon) - d.stepLon) * 111320.0f * cosf(d.stepLat * 0.01745329f);
+  const float step = sqrtf(dx * dx + dy * dy);
+  if (step >= 25.0f) {
+    d.movedM += static_cast<uint32_t>(step);
+    d.stepLat = gps.lat;
+    d.stepLon = gps.lon;
+  }
 }
 
 static inline void setDevicePos(TrackedDevice& d) {
@@ -2157,6 +2195,37 @@ static void printDeviceLine(const char* tag, const TrackedDevice& d, uint32_t no
 }
 
 // ============================================================
+// CRUISER CLUSTER
+// ============================================================
+// One MAYBE device alone beeps once (a Cradlepoint is also a utility truck).
+// MAYBE devices from two or more different roles in range at once - say an
+// in-vehicle router and a Motorola radio, or a Toughbook and a camera - are
+// what a patrol car carries, so the MAYBE heartbeat comes back while they
+// are around, and their journal lines say cluster=yes. Never POLICE: a
+// contractor's truck can carry the same mix; the journal shows how often
+// it is really a cruiser.
+enum : uint8_t { GEAR_ROUTER = 1, GEAR_RADIO = 2, GEAR_COMPUTER = 4, GEAR_CAMERA = 8 };
+struct GearRole { const char* text; uint8_t role; };
+const GearRole gearRoles[] = {
+  {"Cradlepoint", GEAR_ROUTER}, {"Sierra", GEAR_ROUTER}, {"Peplink", GEAR_ROUTER}, {"Pepwave", GEAR_ROUTER},
+  {"FirstNet", GEAR_ROUTER}, {"GRTC", GEAR_ROUTER}, {"Patrol", GEAR_ROUTER}, {"Sheriff", GEAR_ROUTER},
+  {"State Police", GEAR_ROUTER}, {"VA State", GEAR_ROUTER}, {"Fleet Router", GEAR_ROUTER},
+  {"Motorola", GEAR_RADIO}, {"Harris", GEAR_RADIO}, {"L-3", GEAR_RADIO}, {"Cobham", GEAR_RADIO},
+  {"Federal Signal", GEAR_RADIO},
+  {"Panasonic", GEAR_COMPUTER}, {"Getac", GEAR_COMPUTER}, {"Gamber", GEAR_COMPUTER}, {"Havis", GEAR_COMPUTER},
+  {"Zebra", GEAR_COMPUTER},
+  {"Axon", GEAR_CAMERA}, {"WatchGuard", GEAR_CAMERA}, {"Coban", GEAR_CAMERA}, {"BodyWorn", GEAR_CAMERA},
+  {"Arbitrator", GEAR_CAMERA}, {"PRO-Vision", GEAR_CAMERA}, {"i-PRO", GEAR_CAMERA}, {"Vievu", GEAR_CAMERA},
+  {"Stalker", GEAR_CAMERA}, {"ALPR", GEAR_CAMERA},
+};
+static uint8_t gearRole(const char* label) {
+  if (!label) return 0;
+  for (const GearRole& g : gearRoles)
+    if (strstr(label, g.text)) return g.role;
+  return 0;
+}
+
+// ============================================================
 // TARGET TRACKER
 // ============================================================
 
@@ -2191,7 +2260,8 @@ static void printTimeline(Print& out, const TrackedDevice& d) {
       }
     }
   }
-  if (d.hasTrail) out.printf(" from=%.5f,%.5f to=%.5f,%.5f", d.fromLat, d.fromLon, d.toLat, d.toLon);
+  if (d.hasTrail) out.printf(" from=%.5f,%.5f to=%.5f,%.5f moved=%lu", d.fromLat, d.fromLon, d.toLat, d.toLon,
+                             static_cast<unsigned long>(d.movedM));
 }
 
 static void startEncounter(TrackedDevice& d, const uint8_t mac[6], uint32_t now) {
@@ -2587,7 +2657,14 @@ static void noteSighting(const Sighting& s, uint32_t now) {
   if (s.label && !d->quietCap && (s.labelRank > d->labelRank || d->label == nullptr)) {
     d->label     = s.label;
     d->labelRank = s.labelRank;
+    d->role      = gearRole(d->label);
   }
+  // A new MAYBE / POLICE transmitter on this channel without its network
+  // name yet: stay a little longer so its next beacon (~100 ms) shows the
+  // name (which is also what tells Fire / EMS apart).
+  if (newEncounter && s.src == SRC_WIFI && !s.viaEcho && s.tier >= TIER_LOW && !d->ssid[0] &&
+      !(s.ssid && s.ssid[0]) && s.channel == currentChannel)
+    dwellExtendWanted = true;
   if (s.ssid && s.ssid[0]) {
     strncpy(d->ssid, s.ssid, sizeof(d->ssid) - 1);
     d->ssid[sizeof(d->ssid) - 1] = '\0';
@@ -2627,6 +2704,7 @@ static void alertTick(uint32_t now) {
   const TrackedDevice* audioLead   = nullptr;
   bool    audioLeadLingering = false;
   uint8_t freshCount = 0;
+  uint8_t clusterRoles = 0;     // GEAR_* roles of MAYBE devices in range right now
 
   for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
     TrackedDevice& d = deviceCache[i];
@@ -2647,6 +2725,7 @@ static void alertTick(uint32_t now) {
 
     if (freshCount < 255) ++freshCount;
     if (!displayLead || deviceOutranks(d, *displayLead)) displayLead = &d;
+    if (d.tier == TIER_LOW && !d.echoOnly) clusterRoles |= d.role;
 
     if (d.tier < HEARTBEAT_MIN_TIER) continue;
     const bool lingering = (LINGER_MS != 0) && ((now - d.firstSeen) >= LINGER_MS);
@@ -2654,6 +2733,26 @@ static void alertTick(uint32_t now) {
     if (!audioLead || deviceOutranks(d, *audioLead)) {
       audioLead = &d;
       audioLeadLingering = lingering;
+    }
+  }
+
+  // Cruiser cluster: two or more roles at once bring the MAYBE heartbeat back.
+  if (__builtin_popcount(clusterRoles) >= 2) {
+    for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
+      TrackedDevice& d = deviceCache[i];
+      if (!d.valid || d.suppressed || d.quietCap || d.echoOnly || d.tier != TIER_LOW || !d.role) continue;
+      if ((now - d.lastSeen) >= PRESENCE_TIMEOUT_MS || !timeReached(now, d.holdUntil)) continue;
+      if (!d.cluster) {
+        d.cluster = true;
+        Console.printf("[ALERT] cruiser cluster: %s is in range with other police-type gear\n",
+                       d.label ? d.label : "?");
+      }
+      if (!audioLead) {                 // a POLICE heartbeat, if any, stays in charge
+        audioLead = &d;
+        audioLeadLingering = (LINGER_MS != 0) && ((now - d.firstSeen) >= LINGER_MS);
+      } else if (audioLead->tier == TIER_LOW && deviceOutranks(d, *audioLead)) {
+        audioLead = &d;
+      }
     }
   }
 
@@ -3394,6 +3493,7 @@ static void journalAlert(const TrackedDevice& d, uint32_t now, bool ongoing, con
   if (d.ssid[0]) w.printf(" ssid=\"%s\"", d.ssid);
   if (d.hasPos) w.printf(" at=%.5f,%.5f mph=%u", d.posLat, d.posLon, static_cast<unsigned>(d.posMph));
   if (audioMuted) w.print(" muted=yes");
+  if (d.cluster)  w.print(" cluster=yes");      // heard together with other police-type gear
   if (ongoing)    w.print(" ongoing=yes");      // still in range (reboot, or its slot was needed)
   if (ended)      w.printf(" ended=%s", ended); // e.g. fleet: silenced as Fire/EMS mid-alert
   printTimeline(w, d);
@@ -6590,6 +6690,14 @@ static void serviceCore() {
 
   // 5. Channel hopping state machine (not while joined to home Wi-Fi)
   static uint32_t lastHopTime = 0;
+  static bool extendedThisStop = false;
+  if (dwellExtendWanted) {
+    dwellExtendWanted = false;
+    if (!extendedThisStop) {             // once per stop: the other channels must not starve
+      extendedThisStop = true;
+      lastHopTime += DWELL_EXTEND_MS;
+    }
+  }
   if (!maintActive && timeReached(now, lastHopTime + channelHopMs)) {
     const size_t nextIndex = (channelIndex + 1) % NUM_SCAN_CHANNELS;
     const uint8_t nextChannel = SCAN_CHANNELS[nextIndex];
@@ -6598,6 +6706,7 @@ static void serviceCore() {
       channelIndex   = nextIndex;
       currentChannel = nextChannel;
       lastHopTime    = now;
+      extendedThisStop = false;
     } else {
       ++channelErrors;
       lastHopTime = now - channelHopMs + CHANNEL_HOP_RETRY_MS;

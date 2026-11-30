@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS alerts(
   id INTEGER PRIMARY KEY, drive INT, up INT, time TEXT, tier TEXT, src TEXT, mac TEXT,
   best INT, ch INT, dur INT, seen INT, label TEXT, ssid TEXT, lat REAL, lon REAL, mph REAL,
   muted INT, ongoing TEXT, ended TEXT, why TEXT, tl TEXT,
-  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, raw TEXT, UNIQUE(drive, up, mac));
+  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, moved INT, cluster INT, raw TEXT,
+  UNIQUE(drive, up, mac));
 CREATE INDEX IF NOT EXISTS alerts_mac ON alerts(mac);
 """
 
@@ -237,12 +238,13 @@ class Store:
                 c.executemany(
                     # REPLACE: an alert journaled again (it came back, or rose to HIGH) keeps its latest line
                     "INSERT OR REPLACE INTO alerts(drive,up,time,tier,src,mac,best,ch,dur,seen,label,ssid,"
-                    "lat,lon,mph,muted,ongoing,ended,why,tl,from_lat,from_lon,to_lat,to_lon,raw) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "lat,lon,mph,muted,ongoing,ended,why,tl,from_lat,from_lon,to_lat,to_lon,moved,cluster,raw) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     [(a["drive"], a["up"], a["time"], a["tier"], a["src"], a["mac"], a["best"], a["ch"],
                       a["dur"], a["seen"], a["label"], a["ssid"], a["lat"], a["lon"], a["mph"],
                       int(a["muted"]), a["ongoing"], a["ended"], a["why"],
-                      json.dumps(a["tl"]) if a["tl"] else None, *a["from"], *a["to"], a["raw"])
+                      json.dumps(a["tl"]) if a["tl"] else None, *a["from"], *a["to"], a["moved"],
+                      int(a["cluster"]), a["raw"])
                      for a in logparse.parse_alerts(text)])
             c.execute("INSERT INTO files VALUES(?,?,?,?)", (path, kind, os.path.getsize(path), time.time()))
         return 1

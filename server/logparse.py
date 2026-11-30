@@ -130,6 +130,7 @@ def parse_alerts(text):
             "lat": lat, "lon": lon, "mph": _speed(d),
             "muted": d.get("muted") == "yes", "ongoing": d.get("ongoing"), "ended": d.get("ended"),
             "why": d.get("why"), "tl": _timeline(d.get("tl")),
-            "from": _latlon(d.get("from")), "to": _latlon(d.get("to")), "raw": line,
+            "from": _latlon(d.get("from")), "to": _latlon(d.get("to")),
+            "moved": _int(d.get("moved")), "cluster": d.get("cluster") == "yes", "raw": line,
         })
     return out

@@ -16,7 +16,7 @@ ALERT 00:30:44:12:34:56 tier=LOW src=WIFI rssi=-59 ch=6 ago=1844ms seen=21 in_ra
 SAMPLES = """#SAMPLE drive=8 n=1 type=NO_ALERT uptime=400s heard=1 obs_dropped=0 time=2026-11-26T12:00:00Z lat=40.7 lon=-75.4 mph=45 alerting=NONE
 WIFI AC:91:9B:00:00:03 frames=BR ch=1 rssi=-70 secs=5 ago=500ms first=20000ms ssid="HomeNet_1234"
 """
-ALERTS = """A drive=7 up=467 time=2026-11-25T18:29:02Z tier=LOW src=WIFI mac=00:30:44:12:34:56 best=-48 ch=6 dur=32 seen=44 label="Cradlepoint GW" ssid="GRTC-MT Wifi" at=40.64222,-75.49419 mph=8 tl=-70,-60 from=40.642,-75.495 to=40.6423,-75.4941 why=[PRF_LO|]
+ALERTS = """A drive=7 up=467 time=2026-11-25T18:29:02Z tier=LOW src=WIFI mac=00:30:44:12:34:56 best=-48 ch=6 dur=32 seen=44 label="Cradlepoint GW" ssid="GRTC-MT Wifi" at=40.64222,-75.49419 mph=8 tl=-70,-60 from=40.642,-75.495 to=40.6423,-75.4941 moved=640 cluster=yes why=[PRF_LO|]
 """
 
 marks, notes = logparse.parse_marks(MARKS)
@@ -25,6 +25,7 @@ assert marks[0]["lines"][1]["probes"] == ["GRTC-Radio", "govt"]
 assert marks[0]["lines"][3]["tl"] == [-80, None, -60, -55]
 assert logparse.parse_marks(SAMPLES)[0][0]["saw"] == "AUTO"
 assert logparse.parse_alerts(ALERTS)[0]["tl"] == [-70, -60]
+assert logparse.parse_alerts(ALERTS)[0]["moved"] == 640 and logparse.parse_alerts(ALERTS)[0]["cluster"]
 
 with tempfile.TemporaryDirectory() as d:
     day = os.path.join(d, "2026-11-26")
@@ -39,6 +40,8 @@ with tempfile.TemporaryDirectory() as d:
         fn()
     assert s.mark(s.marks()[0]["id"])["lines"]
     assert "GRTC-MT Wifi" in s.export([7])
+    j = s.journal()["alerts"][0]
+    assert j["moved"] == 640 and j["cluster"] == 1
     assert s.drops() == [{"drive": 7, "drops": 1, "ble_drops": 0, "obs_dropped": 2}]
     assert any(c["value"] == "govt" for c in s.finder()["candidates"])
 

@@ -189,16 +189,16 @@ async journal(){
    ${j.frequent.map(f=>`<tr><td>${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<div class="mono msg">${esc(f.mac)}</div></td><td>${esc(f.vendor)}</td>
    <td>${f.alerts}</td><td>${f.drives}</td><td>${f.best??""}</td><td>${when(f.last)}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Nothing yet.</td></tr>'}</tbody></table></div></div>
    <input type="search" id="jq" placeholder="Filter (name, MAC, tier…)"><p class="msg">Click a column to sort, or a row to see its signal over time.</p><div class="scroll"><table><thead><tr>
-   <th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th></th></tr></thead><tbody id="jt"></tbody></table></div>`;
+   <th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th class="s" title="How far you drove while hearing it: a roadside router is a few hundred m">Moved</th><th></th></tr></thead><tbody id="jt"></tbody></table></div>`;
   const idx=j.alerts.map((a,i)=>[a,i,JSON.stringify(a).toLowerCase()]);   // index + search text, once
   const draw=()=>{const q=$("#jq").value.toLowerCase();$("#jt").innerHTML=idx.filter(([a,i,t])=>!q||t.includes(q)).map(([a,i])=>
    `<tr class="click" data-i="${i}"><td data-v="${esc(a.time||"")}">${when(a.time)}<div class="msg">drive ${a.drive}</div></td><td data-v="${esc(a.end||"")}">${clock(a.end)}</td>
     <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}
-    <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div></td>
-    <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
+    <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" title="Heard together with other police-type gear">cluster</span>':""}</td>
+    <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?(a.moved>=1000?(a.moved/1609).toFixed(1)+" mi":a.moved+" m"):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
   $("#jt").onclick=e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
     if(nx&&nx.classList.contains("detail")){nx.remove();return}const a=j.alerts[+tr.dataset.i];const d=document.createElement("tr");d.className="detail";
-    d.innerHTML=`<td colspan="8">${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
+    d.innerHTML=`<td colspan="9">${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
      a long flat line = something moving with you; a short sharp spike = something passing the other way.</p>`:'<p class="msg">No signal timeline (logged before the board recorded them).</p>'}
      ${a.from_lat!=null?`<p class="msg">First heard ${mapLink(a.from_lat,a.from_lon)}, strongest ${mapLink(a.lat,a.lon)}, last heard ${mapLink(a.to_lat,a.to_lon)}.</p>`:""}</td>`;tr.after(d)};
   $("#jq").oninput=draw;draw();

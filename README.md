@@ -65,6 +65,18 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
 - **Proximity heartbeat.** For POLICE targets it ticks faster as the signal
   gets stronger. MAYBE targets beep once when they appear, then stay quiet
   (set `HEARTBEAT_MIN_TIER = TIER_LOW` to give them ticks too).
+- **Cruiser cluster.** MAYBE devices from two or more different roles in range
+  at once (an in-vehicle router, a Motorola/Harris radio, a Toughbook or dock,
+  a camera or radar) bring the MAYBE heartbeat back while they're around, and
+  their journal entries are tagged `cluster`. It never becomes POLICE: a
+  contractor's truck can carry the same mix.
+- **Distance heard.** Each journal entry records how far you drove while the
+  device was in range (`moved=`): a roadside router is a few hundred metres;
+  something much longer was moving with you.
+- **Longer look at new targets.** When a new MAYBE or POLICE transmitter is
+  heard without its network name, the board stays on that channel ~150 ms
+  longer (once per stop), so the next beacon shows the name. That name is also
+  what lets Fire/EMS be silenced.
 - **Fleet filter.** Fire, EMS, transit and school-bus routers are recognised by
   their network names and silenced, along with their sibling radios. A
   police-specific signature always wins.
@@ -199,7 +211,7 @@ page. To enable the web page, copy `airwatch_v2/secrets.example.h` to
 | short-short-LONG | new **POLICE** target |
 | short-short | new **MAYBE** target |
 | single tick | new **MINOR** target |
-| ticks while in range | POLICE heartbeat: faster = closer (MAYBE: no ticks) |
+| ticks while in range | POLICE heartbeat: faster = closer (MAYBE: only as a cruiser cluster) |
 | one long beep | mark saved: police are there |
 | two long beeps | mark saved: nothing is there |
 | three falling / rising beeps | muted / sound back on |

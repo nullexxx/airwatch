@@ -73,6 +73,9 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
 - **Distance heard.** Each journal entry records how far you drove while the
   device was in range (`moved=`): a roadside router is a few hundred metres;
   something much longer was moving with you.
+- **Night dimming.** After sunset (worked out from the GPS clock and
+  position) the screen and LED dim; the red POLICE light stays clearly
+  visible. Switch it on the board's Status tab or with `dim auto|day|night`.
 - **Longer look at new targets.** When a new MAYBE or POLICE transmitter is
   heard without its network name, the board stays on that channel ~150 ms
   longer (once per stop), so the next beacon shows the name. That name is also
@@ -350,10 +353,11 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 |---|---|
 | Overview | totals: drives, marks, confirmed, missed, false alarms; firmware build and updates; crashes and power dips the board reported; dropped frames |
 | Marks | every mark, newest first; click one to fix a mis-tap (Police / Nothing) or add a note, and to see everything heard, with vendor names, when each device was first and last heard, and how often it turns up elsewhere (click any column to sort) |
-| Police sightings | for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, police-type vendor, and not home or store Wi-Fi |
+| Police sightings | for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, heard for a while as you drove (in the vehicle rather than a house you passed), police-type vendor, and not home or store Wi-Fi |
 | Signature finder | every logged detail (network names, names devices searched for, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add |
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
+| Scorecard | every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete |
 | Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. Anything heard at a mark where you saw police can't be quieted (a patrol car parked in the same place every day looks just like a building) |
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
@@ -424,6 +428,7 @@ accepts the same commands.
 | `0` `1` `2` `3` | channel dwell: 150 (experimental) / 250 / 500 / 1000 ms |
 | `m` | mute / unmute |
 | `led` | LED colour test |
+| `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |
 | `w` / `a` / `x` | home web mode / road access / leave web mode |
 | `h` | help |
 

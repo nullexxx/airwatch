@@ -40,6 +40,10 @@ with tempfile.TemporaryDirectory() as d:
         fn()
     assert s.mark(s.marks()[0]["id"])["lines"]
     assert "GRTC-MT Wifi" in s.export([7])
+    sc = {r["label"]: r for r in s.scorecard()}
+    assert sc["Cradlepoint GW"]["alerts"] == 1 and sc["Cradlepoint GW"]["confirmed"] == 1
+    assert sc["Cradlepoint GW"]["hit_rate"] == 100 and sc["Cradlepoint GW"]["moved_median"] == 640
+    assert any(c["secs"] == 9 for c in s.police()["sightings"][0]["candidates"])
     j = s.journal()["alerts"][0]
     assert j["moved"] == 640 and j["cluster"] == 1
     assert s.drops() == [{"drive": 7, "drops": 1, "ble_drops": 0, "obs_dropped": 2}]

@@ -4484,6 +4484,98 @@ static void updateLed() {
   strip.show();
 }
 
+// ============================================================
+// NIGHT DIMMING
+// ============================================================
+// Auto: the display and LED dim while the sun is down where you are (from
+// the GPS clock and position; the last position is kept for the next boot).
+// "dim day" / "dim night" fix it either way; the board's Status tab has the
+// same switch. Without a clock or any position yet, it stays bright.
+enum : uint8_t { DIM_AUTO = 0, DIM_DAY = 1, DIM_NIGHT = 2 };
+constexpr uint8_t OLED_CONTRAST_DAY   = 0xCF;   // Adafruit's default
+constexpr uint8_t OLED_CONTRAST_NIGHT = 0x06;
+constexpr uint8_t LED_BRIGHT_DAY      = 75;
+constexpr uint8_t LED_BRIGHT_NIGHT    = 14;     // the red POLICE light stays clearly visible
+uint8_t dimMode   = DIM_AUTO;
+bool    nightNow  = false;
+bool    dimPosOk  = false;
+float   dimLat    = 0, dimLon = 0;
+
+// Sun height above the horizon in degrees (standard low-precision formula,
+// good to well under a degree - plenty for "is it dark").
+static float sunElevationDeg(time_t t, float latDeg, float lonDeg) {
+  const double n   = static_cast<double>(t) / 86400.0 + 2440587.5 - 2451545.0;   // days since J2000
+  const double rad = PI / 180.0;
+  const double L   = fmod(280.460 + 0.9856474 * n, 360.0);
+  const double g   = fmod(357.528 + 0.9856003 * n, 360.0) * rad;
+  const double lam = (L + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad;
+  const double eps = (23.439 - 0.0000004 * n) * rad;
+  const double ra  = atan2(cos(eps) * sin(lam), cos(lam));
+  const double dec = asin(sin(eps) * sin(lam));
+  const double gmstDeg = fmod(280.46061837 + 360.98564736629 * n, 360.0);
+  const double ha  = (gmstDeg + lonDeg) * rad - ra;
+  const double lat = latDeg * rad;
+  return static_cast<float>(asin(sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(ha)) / rad);
+}
+
+static void applyDim(bool night) {
+  nightNow = night;
+  if (displayReady) {
+    display.ssd1306_command(SSD1306_SETCONTRAST);
+    display.ssd1306_command(night ? OLED_CONTRAST_NIGHT : OLED_CONTRAST_DAY);
+  }
+  strip.setBrightness(night ? LED_BRIGHT_NIGHT : LED_BRIGHT_DAY);
+  updateLed();
+}
+
+static void dimBegin() {
+  Preferences p;
+  if (p.begin("disp", true)) {
+    dimMode = p.getUChar("mode", DIM_AUTO);
+    if (p.isKey("lat")) { dimLat = p.getFloat("lat", 0); dimLon = p.getFloat("lon", 0); dimPosOk = true; }
+    p.end();
+  }
+  if (dimMode > DIM_NIGHT) dimMode = DIM_AUTO;
+}
+
+static void dimSetMode(uint8_t mode) {
+  dimMode = mode;
+  Preferences p;
+  if (p.begin("disp", false)) { p.putUChar("mode", mode); p.end(); }
+  Console.printf("[DIM] display: %s\n", mode == DIM_DAY ? "always bright" : mode == DIM_NIGHT ? "always dim"
+                                          : "auto (dim after sunset)");
+}
+
+// Every 30 s (and at once after a mode change).
+static void dimTick(uint32_t now, bool force = false) {
+  static uint32_t last = 0;
+  static bool savedPos = false;
+  if (!force && (now - last) < 30000UL) return;
+  last = now;
+  if (gpsFixFresh(now)) {
+    dimLat = gps.lat;
+    dimLon = gps.lon;
+    dimPosOk = true;
+    if (!savedPos) {                       // once per boot: the next boot can dim before a fix
+      savedPos = true;
+      Preferences p;
+      if (p.begin("disp", false)) { p.putFloat("lat", dimLat); p.putFloat("lon", dimLon); p.end(); }
+    }
+  }
+  bool night = nightNow;
+  if (dimMode == DIM_DAY) night = false;
+  else if (dimMode == DIM_NIGHT) night = true;
+  else if (clockValid() && dimPosOk) {
+    const float el = sunElevationDeg(time(nullptr), dimLat, dimLon);
+    if (el < -3.0f) night = true;           // a little past sunset ...
+    else if (el > -1.0f) night = false;     // ... and back just before sunrise (no flicker at dusk)
+  }
+  if (night != nightNow || force) {
+    applyDim(night);
+    if (!force || night) Console.printf("[DIM] %s\n", night ? "night: display and LED dimmed" : "day: full brightness");
+  }
+}
+
 static void ledTestBegin(uint32_t now) {
   ledTestActive = true;
   ledTestStart  = now;
@@ -4800,12 +4892,20 @@ static void runCommand(const char* cmd, bool fromWeb) {
 #endif
   } else if (strcasecmp(cmd, "r") == 0) {
     printResetLog();
+  } else if (strncasecmp(cmd, "dim", 3) == 0 && (cmd[3] == '\0' || cmd[3] == ' ')) {
+    const char* a = cmd[3] ? cmd + 4 : "";
+    if (strcasecmp(a, "auto") == 0)       dimSetMode(DIM_AUTO);
+    else if (strcasecmp(a, "day") == 0)   dimSetMode(DIM_DAY);
+    else if (strcasecmp(a, "night") == 0) dimSetMode(DIM_NIGHT);
+    else Console.printf("[DIM] now %s, mode %s. Use: dim auto | dim day | dim night\n", nightNow ? "dimmed" : "bright",
+                        dimMode == DIM_DAY ? "day" : dimMode == DIM_NIGHT ? "night" : "auto");
+    dimTick(millis(), true);
   } else if (strcasecmp(cmd, "led") == 0) {
     ledTestBegin(millis());
   } else if (strcasecmp(cmd, "m") == 0) {
     toggleMute(millis());
   } else if (strcasecmp(cmd, "h") == 0 || strcmp(cmd, "?") == 0) {
-    Console.println(F("[HELP] l mark log | j alert journal | ERASE wipe marks+journal | s signatures | d devices | t telemetry on/off | m mute | led LED test | r restarts | 0/1/2/3 dwell | w home web | a road web | x leave web"));
+    Console.println(F("[HELP] l mark log | j alert journal | ERASE wipe marks+journal | s signatures | d devices | t telemetry on/off | m mute | led LED test | dim auto/day/night | r restarts | 0/1/2/3 dwell | w home web | a road web | x leave web"));
   } else {
     Console.printf("[CMD] unknown command \"%s\" (h = help)\n", cmd);
   }
@@ -5005,7 +5105,8 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertic
 <main>
 <section id="st" class="on">
  <div class="grid" id="cards"></div>
- <div class="row"><button class="b p" id="exit">Exit &amp; resume listening</button><button class="b" id="mute">Mute sounds</button><button class="b" id="reboot">Reboot</button><button class="b" data-c="led" title="Cycles red, green, blue, white, then the alert colours">Test LED</button></div>
+ <div class="row"><button class="b p" id="exit">Exit &amp; resume listening</button><button class="b" id="mute">Mute sounds</button><button class="b" id="reboot">Reboot</button><button class="b" data-c="led" title="Cycles red, green, blue, white, then the alert colours">Test LED</button>
+ <select class="b" id="dim" title="Screen and LED brightness"><option value="auto">Brightness: auto (dim after sunset)</option><option value="day">Brightness: always bright</option><option value="night">Brightness: always dim</option></select></div>
  <p class="msg" id="stmsg">While this page is open the board stays here. Wi-Fi detection is paused; Bluetooth detection and the mark button keep working.</p>
 </section>
 <section id="mk">
@@ -5102,8 +5203,9 @@ async function status(){try{const j=await (await fetch('/status.json')).json();i
  const a=j.alert.active?(j.alert.tier+' · '+j.alert.label+(j.alert.rssi!=null?' · '+j.alert.rssi+' dBm':'')):'none';
  const l=j.last?(j.last.tier+' · '+j.last.label+' · '+fmtS(j.last.ago)+' ago'):'none in 15 min';
  $('#mute').textContent=j.muted?'Turn sound on':'Mute sounds';
+ if(j.dim&&document.activeElement!==$('#dim'))$('#dim').value=j.dim;
  const gp=j.gps||{};const gpsTxt=!gp.seen?'Not connected':gp.fix?'Fix · '+gp.sats+' sats'+(gp.spd!=null?' · '+gp.spd+' mph':''):'Searching · '+gp.sats+' sats';
- const c=[['Sound',j.muted?'Muted':'On'],['GPS',gpsTxt],['Clock',j.clock?new Date(j.clock).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}):'Not set (needs a GPS fix)'],['Drive','#'+j.drive],['Marks this drive',j.marks],['Mark storage',j.logPct+'% · '+Math.round(j.logBytes/1024)+' KB'],
+ const c=[['Sound',j.muted?'Muted':'On'],['Brightness',(j.night?'Dimmed':'Full')+' ('+(j.dim||'auto')+')'],['GPS',gpsTxt],['Clock',j.clock?new Date(j.clock).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}):'Not set (needs a GPS fix)'],['Drive','#'+j.drive],['Marks this drive',j.marks],['Mark storage',j.logPct+'% · '+Math.round(j.logBytes/1024)+' KB'],
  ['Alert now',a],['Last alert',l],['Heard (30 s)','Wi-Fi '+j.wifi+' · BLE '+j.ble],['Uptime',fmtS(j.uptime)],
  ['Back to listening in',fmtS(j.idleLeft)+' idle'],['Address',j.ip],['Free memory',Math.round(j.heap/1024)+' KB'],
  ['BLE adverts',j.bleAdverts],['Target frames dropped',(j.drops??0)+' Wi-Fi · '+(j.bleDrops??0)+' Bluetooth',(j.drops||j.bleDrops)?1:0],['Obs dropped',j.obsDrops],['Last restart',j.lastReset||'?',j.lastResetBad]];
@@ -5112,6 +5214,7 @@ async function status(){try{const j=await (await fetch('/status.json')).json();i
 status();setInterval(status,3000);
 $('#exit').onclick=async()=>{if(!confirm('Leave and go back to listening? The board reboots.'))return;
  await fetch('/exit',{method:'POST',headers:{'X-AirWatch':'1'}});document.body.innerHTML='<main><p>Back to listening. This page will stop responding.</p></main>'};
+$('#dim').onchange=e=>sendCmd('dim '+e.target.value);
 $('#mute').onclick=async()=>{await fetch('/mute',{method:'POST',headers:{'X-AirWatch':'1'}});status()};
 $('#reboot').onclick=async()=>{if(!confirm('Reboot? If you are still home it comes back here in about 15 seconds.'))return;await fetch('/reboot',{method:'POST',headers:{'X-AirWatch':'1'}})};
 // ---- marks ----
@@ -5333,6 +5436,8 @@ static void webStatus() {
   }
 #endif
   j += ",\"muted\":"; j += audioMuted ? "true" : "false";
+  j += ",\"dim\":\""; j += dimMode == DIM_DAY ? "day" : dimMode == DIM_NIGHT ? "night" : "auto";
+  j += "\",\"night\":"; j += nightNow ? "true" : "false";
   j += ",\"gps\":{\"seen\":"; j += gpsSeen(now) ? "true" : "false";
   j += ",\"fix\":"; j += gpsFixFresh(now) ? "true" : "false";
   j += ",\"sats\":"; j += static_cast<int>(gps.sats);
@@ -6411,7 +6516,8 @@ void setup() {
   digitalWrite(BUZZER_PIN, LOW);
 
   strip.begin();
-  strip.setBrightness(75);
+  dimBegin();
+  strip.setBrightness(LED_BRIGHT_DAY);
   strip.clear();
   strip.show();
 
@@ -6573,6 +6679,7 @@ void setup() {
   Console.println(F("[INIT] Home Wi-Fi maintenance: off (no secrets.h)"));
 #endif
   loopWatchdog(LOOP_WDT_LISTEN_MS);
+  dimTick(millis(), true);             // dim now if it's already dark (clock + last known position)
   Console.printf("[INIT] Firmware build %s (compiled %s %s)%s\n", AIRWATCH_BUILD, __DATE__, __TIME__,
                 AUTO_UPDATE ? ", updates itself from the log server" : "");
   Console.println(F("\n[INIT] Passive monitor operational"));
@@ -6724,6 +6831,7 @@ void loop() {
   serviceCore();
   const uint32_t now = millis();
   updateGuardTick(now);
+  dimTick(now);
 
 #if ENABLE_MARK_LOG
   markButtonTick(now);

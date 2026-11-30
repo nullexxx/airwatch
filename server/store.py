@@ -484,18 +484,63 @@ class Store:
                     vendor = self.vendor(l["mac"], l["cid"])
                     hint = any(h in vendor.upper() for h in POLICE_HINTS) or bool(l["alerted"])
                     home = bool(HOME_SSID.match(l["ssid"] or "")) or any(h in vendor.upper() for h in HOME_VENDOR)
-                    # rare = heard in few other marks; strong = close to you; home gear ranks down
+                    # rare = heard in few other marks; strong = close to you; home gear ranks down;
+                    # heard for a while WHILE MOVING = more likely in the vehicle than a house
+                    # you passed (a 1 s blip). Stopped, everything nearby is heard long: no weight.
+                    move_w = min(1.0, max(0.0, ((m["mph"] or 0) - 5) / 15))
+                    heard = min(l["secs"] or 0, 15) / 3 * move_w
                     score = ((3.0 if hint else 0) - (3.0 if home and not hint else 0)
-                             + max(0, 4 - (n - 1)) + max(0, ((l["rssi"] or -100) + 90) / 10))
+                             + max(0, 4 - (n - 1)) + max(0, ((l["rssi"] or -100) + 90) / 10) + heard)
                     cand.append({"mac": l["mac"], "kind": l["kind"], "rssi": l["rssi"], "ssid": l["ssid"],
                                  "name": l["name"], "vendor": vendor, "frames": l["frames"], "peer": l["peer"],
                                  "alerted": l["alerted"], "other_marks": n - 1, "nothing_marks": nothing or 0,
+                                 "secs": l["secs"],
                                  "hint": hint, "score": round(score, 1)})
                 cand.sort(key=lambda x: -x["score"])
                 out.append({"id": m["id"], "drive": m["drive"], "mark": m["mark"], "kind": m["kind"],
                             "time": m["time"], "lat": m["lat"], "lon": m["lon"], "mph": m["mph"],
                             "lead": m["lead"], "alerting": m["alerting"], "candidates": cand[:25]})
             return {"sightings": out, "total_marks": total}
+
+    def scorecard(self):
+        """Per signature label: how often it alerted, and how its alerts lined up
+        with what you marked. For keeping, demoting or deleting signatures."""
+        with self.db() as c:
+            marks = {m["id"]: m for m in self._marks(c)}
+            rows = {}
+
+            def row(label, tier):
+                e = rows.setdefault(label or "(no label)", {
+                    "label": label or "(no label)", "tiers": set(), "alerts": 0, "drives": set(),
+                    "cluster": 0, "moved": [], "hit": set(), "false": set(), "macs": set()})
+                if tier:
+                    e["tiers"].add(tier)
+                return e
+            for a in c.execute("SELECT label, tier, drive, mac, moved, cluster FROM alerts"):
+                e = row(a["label"], a["tier"])
+                e["alerts"] += 1
+                e["drives"].add(a["drive"])
+                e["macs"].add(a["mac"])
+                e["cluster"] += a["cluster"] or 0
+                if a["moved"] is not None:
+                    e["moved"].append(a["moved"])
+            # only lines that actually made a sound: silenced Fire/EMS and quiet routers
+            # can't be a false alarm (or a confirmation)
+            for l in c.execute("SELECT mark_id, label, tier FROM lines WHERE kind IN ('ALERT','EARLIER') "
+                               "AND tier IN ('HIGH','LOW','ECHO')"):
+                m = marks.get(l["mark_id"])
+                if m and m["kind"] in ("hit", "false"):
+                    row(l["label"], l["tier"])[m["kind"]].add(m["id"])
+        out = []
+        for e in rows.values():
+            mv = sorted(e["moved"])
+            hit, false = len(e["hit"]), len(e["false"])
+            out.append({"label": e["label"], "tiers": sorted(e["tiers"]), "alerts": e["alerts"],
+                        "drives": len(e["drives"]), "devices": len(e["macs"]), "cluster": e["cluster"],
+                        "moved_median": mv[len(mv) // 2] if mv else None, "confirmed": hit, "false": false,
+                        "hit_rate": round(100 * hit / (hit + false)) if hit + false else None})
+        out.sort(key=lambda r: (-r["alerts"], r["label"]))
+        return out
 
     def map(self):
         with self.db() as c:

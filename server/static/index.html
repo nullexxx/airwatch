@@ -48,13 +48,14 @@ svg.tl{display:block}svg.tl .ax{stroke:var(--line)}svg.tl text{fill:var(--mute);
 <section id="finder"></section>
 <section id="journal"></section>
 <section id="repeat"></section>
+<section id="score"></section>
 <section id="fixed"></section>
 <section id="map-tab"><div class="card"><div class="legend" id="legend"></div></div><div id="map"></div></section>
 <section id="export"></section>
 </main>
 <script>
 const TABS=[["overview","Overview"],["marks","Marks"],["police","Police sightings"],["finder","Signature finder"],["journal","Alert journal"],
-["repeat","Repeat offenders"],["fixed","Fixed routers"],["map-tab","Map"],["export","Export for Claude"]];
+["repeat","Repeat offenders"],["score","Scorecard"],["fixed","Fixed routers"],["map-tab","Map"],["export","Export for Claude"]];
 const KIND={hit:"Confirmed",miss:"Missed",false:"False alarm",none:"Nothing there",unknown:"?"};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -147,16 +148,31 @@ async marks(){
     const m=await get("api/mark?id="+tr.dataset.id);const d=document.createElement("tr");d.className="detail";
     d.innerHTML=`<td colspan="6">${markDetail(m)}</td>`;tr.after(d)};
 },
+async score(){
+  const r=await get("api/scorecard");
+  const pct=v=>v==null?'<span class="msg">—</span>':`<b style="color:${v>=50?"var(--hit)":"var(--false)"}">${v}%</b>`;
+  $("#score").innerHTML=`<p class="msg">Every signature that has alerted, and how its alerts lined up with your marks. <b>Confirmed</b> = it was alerting at a mark
+   where you saw police; <b>false alarm</b> = alerting at a mark where you said nothing was there. <b>Moved</b> is how far you usually drove while hearing it
+   (a roadside router: a few hundred m). Silenced Fire/EMS and quiet routers never count as false alarms. <b>Cluster</b> = alerts heard together with other police-type gear. A "?" signature that collects false alarms
+   and no confirmations after a few weeks is a candidate to delete; one with confirmations, a candidate to promote. Click a column to sort.</p>
+   <div class="scroll"><table><thead><tr><th class="s">Signature</th><th class="s">Alerts</th><th class="s">Drives</th><th class="s">Devices</th>
+   <th class="s">Confirmed</th><th class="s">False alarms</th><th class="s">Hit rate</th><th class="s">Cluster</th><th class="s">Moved (median)</th></tr></thead><tbody>
+   ${r.map(s=>`<tr><td>${s.tiers.map(t=>tier(t)).join(" ")} ${esc(s.label)}</td><td>${s.alerts}</td><td>${s.drives}</td><td>${s.devices}</td>
+    <td>${s.confirmed}</td><td>${s.false}</td><td data-v="${s.hit_rate??-1}">${pct(s.hit_rate)}</td><td>${s.cluster||""}</td>
+    <td data-v="${s.moved_median??-1}">${s.moved_median!=null?(s.moved_median>=1000?(s.moved_median/1609).toFixed(1)+" mi":s.moved_median+" m"):""}</td></tr>`).join("")
+    ||'<tr><td colspan="9" class="msg">No alerts yet.</td></tr>'}</tbody></table></div>`;
+},
 async police(){
   const p=await get("api/police");
   $("#police").innerHTML=`<p class="msg">Every mark where you saw police. Under each, what was heard there ranked by how interesting it is:
-   heard rarely anywhere else, strong (close), a police-type vendor (<span class="hint">green</span>), and not home internet gear.
+   heard rarely anywhere else, strong (close), heard for a while as you drove (more likely in the vehicle than a house you passed),
+   a police-type vendor (<span class="hint">green</span>), and not home internet gear.
    This is the comparison to use when the board missed a cruiser.</p>`+(p.sightings.length?p.sightings.map(s=>`<div class="card">
    <b>Drive ${s.drive} · mark ${s.mark}</b> ${kindTag(s.kind)} <span class="msg">${when(s.time)} · ${s.mph!=null?Math.round(s.mph)+" mph":""}
    ${s.lead?" · alerting on "+esc(s.lead):""}</span> ${mapLink(s.lat,s.lon)}
-   <div class="scroll"><table><thead><tr><th>Score</th><th>Transmitter</th><th>Vendor</th><th>Name</th><th>Signal</th><th>Other marks</th></tr></thead><tbody>
+   <div class="scroll"><table><thead><tr><th>Score</th><th>Transmitter</th><th>Vendor</th><th>Name</th><th>Signal</th><th title="Seconds it was heard in the 30 s before the mark">Heard</th><th>Other marks</th></tr></thead><tbody>
    ${s.candidates.map(c=>`<tr><td>${c.score}</td><td class="mono">${esc(c.kind)} ${esc(c.mac)}${c.alerted?` <span class="t-LOW">alerted</span>`:""}</td>
-     <td class="${c.hint?"hint":""}">${esc(c.vendor)}</td><td>${esc(c.ssid||c.name||"")}</td><td>${c.rssi??""}</td>
+     <td class="${c.hint?"hint":""}">${esc(c.vendor)}</td><td>${esc(c.ssid||c.name||"")}</td><td>${c.rssi??""}</td><td>${c.secs!=null?c.secs+" s":""}</td>
      <td>${c.other_marks}${c.nothing_marks?` (${c.nothing_marks} "nothing")`:""}</td></tr>`).join("")}</tbody></table></div></div>`).join(""):'<p class="msg">No police marks yet.</p>');
 },
 async finder(){

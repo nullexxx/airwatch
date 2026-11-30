@@ -382,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
             "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
-            "api/resets": resets_read,
+            "api/resets": resets_read, "api/scorecard": STORE.scorecard,
         }
         if rel in ("", "index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:

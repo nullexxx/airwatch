@@ -430,6 +430,11 @@ class Store:
                                "WHERE COALESCE(l.at_lat, m.lat) IS NOT NULL"):
                 if r["mac"] in alerted:
                     pos.setdefault(r["mac"], []).append((r["drive"], r["lat"], r["lon"]))
+            # heard at a mark where you said police were there: never offer to quiet it
+            saw = self._saw(c)
+            police_marks = {r["id"] for r in c.execute("SELECT id, drive, mark, saw FROM marks")
+                            if saw.get((r["drive"], r["mark"]), r["saw"]) == "POLICE"}
+            at_police = {r["mac"] for r in c.execute("SELECT mark_id, mac FROM lines") if r["mark_id"] in police_marks}
             info = {r["mac"]: dict(r) for r in c.execute(
                 "SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, MAX(tier) AS tier FROM "
                 "(SELECT mac, label, ssid, tier FROM alerts UNION ALL SELECT mac, label, ssid, tier FROM lines "
@@ -448,7 +453,8 @@ class Store:
             quiet = f"{mac}@{lat:.5f},{lon:.5f};"     # one QUIET_ROUTERS entry (secrets.h)
             out.append({"mac": mac, "label": i.get("label"), "ssid": i.get("ssid"), "tier": i.get("tier"),
                         "vendor": self.vendor(mac), "drives": drives, "lat": round(lat, 5), "lon": round(lon, 5),
-                        "spread_m": round(spread), "stationary": spread <= radius_m, "quiet": quiet})
+                        "spread_m": round(spread), "stationary": spread <= radius_m, "quiet": quiet,
+                        "at_police": mac in at_police})
         out.sort(key=lambda e: (not e["stationary"], -len(e["drives"])))
         return out
 

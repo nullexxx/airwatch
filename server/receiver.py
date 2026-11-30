@@ -42,6 +42,38 @@ UPLOAD_LOCK = threading.Lock()   # one upload at a time: file names and all-*.lo
 MAX_BYTES = 16 * 1024 * 1024
 KINDS = {"marks", "alerts", "samples"}
 FIRMWARE = os.path.join(DATA, "firmware")
+QUIET = os.path.join(DATA, "quiet_routers.txt")
+QUIET_LOCK = threading.Lock()
+QUIET_ENTRY = re.compile(r"^([0-9A-F]{2}(?::[0-9A-F]{2}){5})@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)$")
+
+
+def quiet_read():
+    """The review page's quiet list: [{mac, lat, lon, note}], in file order."""
+    try:
+        with open(QUIET, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        entry, _, note = line.partition("#")
+        m = QUIET_ENTRY.match(entry.strip().rstrip(";").strip().upper())
+        if m:
+            out.append({"mac": m.group(1), "lat": float(m.group(2)), "lon": float(m.group(3)),
+                        "note": note.strip()})
+    return out
+
+
+def quiet_write(entries):
+    lines = ["# Quiet routers from the review page. The airwatch-builder compiles these in;",
+             "# each is silent only within 300 m of its spot. MAC@lat,lon  # note"]
+    for e in entries[:64]:
+        note = re.sub(r"[\r\n#]", " ", e.get("note") or "")[:80].strip()
+        lines.append(f"{e['mac']}@{e['lat']:.5f},{e['lon']:.5f}" + (f"  # {note}" if note else ""))
+    tmp = QUIET + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, QUIET)
 
 
 def firmware_info():
@@ -107,7 +139,8 @@ class Handler(BaseHTTPRequestHandler):
         try:   # what the board runs, for the review page
             os.makedirs(FIRMWARE, exist_ok=True)
             with open(os.path.join(FIRMWARE, "board.json.tmp"), "w", encoding="utf-8") as f:
-                json.dump({"have": have, "at": datetime.datetime.now().isoformat(timespec="seconds")}, f)
+                json.dump({"have": have, "bad": q.get("bad", [""])[0][:40],
+                           "at": datetime.datetime.now().isoformat(timespec="seconds")}, f)
             os.replace(os.path.join(FIRMWARE, "board.json.tmp"), os.path.join(FIRMWARE, "board.json"))
         except OSError:
             pass
@@ -135,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---- upload from the board ----
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path == "/api/quiet":
+            return self.quiet_post()
         if url.path != "/upload":
             return self.reply(404, "not found")
         if not self.token_ok("upload"):
@@ -193,6 +228,44 @@ class Handler(BaseHTTPRequestHandler):
             os.fsync(f.fileno())
         return path
 
+    # ---- quiet list (review page buttons) ----
+    def quiet_post(self):
+        # The custom header can't be sent cross-site without a CORS preflight,
+        # which this server never grants: other web pages can't change the list.
+        if self.headers.get("X-AirWatch") != "1":
+            return self.reply(403, "missing header")
+        if not self.authorised():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self.reply(400, "bad request")
+        with QUIET_LOCK:
+            entries = quiet_read()
+            if "remove" in req:
+                mac = str(req["remove"]).upper()
+                entries = [e for e in entries if e["mac"] != mac]
+            elif "add" in req:
+                a = req["add"] or {}
+                try:
+                    mac, lat, lon = str(a["mac"]).upper(), float(a["lat"]), float(a["lon"])
+                except (KeyError, TypeError, ValueError):
+                    return self.reply(400, "need mac, lat, lon")
+                if not QUIET_ENTRY.match(f"{mac}@{lat:.5f},{lon:.5f}") or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    return self.reply(400, "bad entry")
+                if any(f["mac"] == mac and f.get("at_police") for f in STORE.fixed()):
+                    return self.reply(400, "heard at a mark where you saw police: not quieted")
+                entries = [e for e in entries if e["mac"] != mac]
+                if len(entries) >= 64:
+                    return self.reply(400, "the list is full (64)")
+                entries.append({"mac": mac, "lat": lat, "lon": lon, "note": str(a.get("note") or "")})
+            else:
+                return self.reply(400, "nothing to do")
+            quiet_write(entries)
+        log(f"quiet list changed from {self.client_address[0]}: {len(entries)} entries")
+        return self.json(quiet_read())
+
     # ---- review page ----
     def authorised(self):
         if not UI_PASSWORD:
@@ -228,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/summary": STORE.summary, "api/marks": STORE.marks, "api/journal": STORE.journal,
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
-            "api/drops": STORE.drops, "api/firmware": firmware_status,
+            "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
         }
         if rel in ("", "index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:

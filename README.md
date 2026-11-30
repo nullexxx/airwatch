@@ -339,7 +339,7 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 | Signature finder | every logged detail (network names, names devices searched for, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add |
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
-| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review |
+| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the builder compiles it in and the board gets it on its next arrival. Anything heard at a mark where you saw police can't be quieted (a patrol car parked in the same place every day looks just like a building) |
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 
@@ -466,7 +466,7 @@ The signature tables are near the top of `airwatch_v2.ino`:
 | `bleCompanyTargets`, `bleServiceTargets`, `bleNameTargets` | Bluetooth |
 | `ignoredSsidTargets` | Fire, EMS, transit and school fleets (silenced) |
 | `quietSsidTargets` | factory-named branch or kiosk routers: silent, but saved in marks and the journal |
-| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed on the Fixed routers tab, each as `MAC@lat,lon;`. Silent (still logged) only within 300 m of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
+| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed, each as `MAC@lat,lon;`, in addition to the review page's Quiet list (`data/quiet_routers.txt`). Silent (still logged) only within 300 m of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
 
 Some signatures are built into the code rather than a table:
 - the Axon body-camera tag (`AXON_BWC_TAG`);
@@ -501,13 +501,19 @@ Add the `airwatch-builder` service (it is already in
 `server/docker-compose.yml`) and the board keeps itself up to date:
 
 1. Every 30 minutes the builder checks this GitHub repository. When the
-   firmware (`airwatch_v2/`) or your `secrets.h` has changed, it builds it on
-   your server.
+   firmware (`airwatch_v2/`) has changed, it builds it on your server. Changes
+   to your `secrets.h` or to the quiet list are picked up within a minute.
 2. It keeps only the newest build, in `data/firmware/`.
 3. Each time the board gets home, after the upload it asks the receiver for
    the newest build. If it differs from its own, it downloads it, checks the
    MD5, installs it into the spare firmware slot and reboots (`UPDATING`,
    then `UPDATED` on the screen). Any failure keeps the old firmware running.
+4. **If a new build crashes,** it goes back by itself. For its first 5 minutes
+   a new build is on probation. If it crashes 3 times in that time, the board
+   switches back to the previous firmware, which is still in the other slot.
+   It never installs that build again; the next commit gets a new name. The
+   review page Overview says when this happened. Brownouts (the car supply
+   dipping) don't count as crashes.
 
 The build name is the commit of the last firmware change plus 4 characters
 from `secrets.h`, e.g. `2ae04f6.9c1d`. The Status tab on the board, the boot

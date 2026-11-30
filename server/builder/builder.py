@@ -8,9 +8,13 @@ replaces <data>/firmware/current.bin + current.json: only the newest build is
 kept. The receiver serves it at /firmware and the board installs it the next
 time it arrives home.
 
-Build name: <short commit of the last firmware change>.<4 hex of secrets.h>,
-so editing secrets.h (new Wi-Fi password, say) also reaches the board, and a
-commit that only touches the server does not cause an update.
+It also compiles in <data>/quiet_routers.txt, the list the review page's
+Quiet buttons keep. Changes to that list or to secrets.h are picked up within
+a minute; GitHub is checked every AIRWATCH_INTERVAL_MIN.
+
+Build name: <short commit of the last firmware change>.<4 hex of secrets.h +
+quiet list>, so editing either also reaches the board, and a commit that only
+touches the server does not cause an update.
 
 Settings (environment):
   AIRWATCH_REPO          default https://github.com/nullexxx/airwatch.git
@@ -23,6 +27,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -38,6 +43,29 @@ SRC = os.path.join(WORK, "src")
 BUILD = os.path.join(WORK, "build")
 FQBN = "esp32:esp32:XIAO_ESP32S3:PSRAM=opi"
 APP_SLOT = 0x200000          # partitions.csv: each firmware slot is 2 MB
+QUIET = os.path.join(DATA, "quiet_routers.txt")
+QUIET_ENTRY = re.compile(r"^([0-9A-F]{2}(?::[0-9A-F]{2}){5})@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)$")
+
+
+WARNED = set()
+
+
+def quiet_list():
+    """Entries from quiet_routers.txt as one QUIET_ROUTERS string (comments dropped)."""
+    try:
+        with open(QUIET, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    out = []
+    for line in lines:
+        e = line.split("#", 1)[0].strip().rstrip(";").strip().upper()
+        if QUIET_ENTRY.match(e):
+            out.append(e)
+        elif e and e not in WARNED:
+            WARNED.add(e)
+            log(f"quiet_routers.txt: skipped unreadable entry {e!r}")
+    return "; ".join(out[:64])
 
 
 def now():
@@ -84,20 +112,29 @@ def update_source():
         run("git", "reset", "--hard", "FETCH_HEAD", cwd=SRC)
 
 
+def local_inputs():
+    """secrets.h + quiet list: what changes without a commit."""
+    try:
+        with open(SECRETS, "rb") as f:
+            secrets = f.read()
+    except OSError:
+        secrets = b""
+    return secrets, quiet_list()
+
+
 def check_once():
     if not os.path.isfile(SECRETS):
         status("waiting", error=f"no secrets.h at {SECRETS}: mount yours there (read-only)")
         log(f"no {SECRETS} yet - nothing to build")
         return
-    with open(SECRETS, "rb") as f:
-        secrets = f.read()
+    secrets, quiet = local_inputs()
     if b"UPLOAD_URL" not in secrets:
         log("warning: secrets.h has no UPLOAD_URL - a board running this build cannot update itself")
 
     update_source()
     commit = run("git", "log", "-1", "--format=%h", "--", "airwatch_v2", cwd=SRC)
     subject = run("git", "log", "-1", "--format=%s", "--", "airwatch_v2", cwd=SRC)
-    build = f"{commit}.{hashlib.sha256(secrets).hexdigest()[:4]}"
+    build = f"{commit}.{hashlib.sha256(secrets + b'|' + quiet.encode()).hexdigest()[:4]}"
     if build == current_build():
         status("up to date", build=build)
         log(f"{build} already built")
@@ -112,6 +149,7 @@ def check_once():
         f.write(secrets)
     with open(os.path.join(sketch, "build_id.h"), "w", encoding="utf-8") as f:
         f.write(f'#define AIRWATCH_BUILD "{build}"\n')
+        f.write(f'#define QUIET_ROUTERS_SERVER "{quiet}"\n')     # only hex, digits, : @ . , ; - and spaces
     try:
         run("arduino-cli", "compile", "--fqbn", FQBN, "--output-dir", os.path.join(BUILD, "out"), sketch)
         with open(os.path.join(BUILD, "out", "airwatch_v2.ino.bin"), "rb") as f:
@@ -143,14 +181,20 @@ def check_once():
 def main():
     if os.environ.get("AIRWATCH_ONCE"):     # one check, then exit (testing)
         return check_once()
-    log(f"watching {REPO} ({BRANCH}) every {INTERVAL // 60} min")
+    log(f"watching {REPO} ({BRANCH}) every {INTERVAL // 60} min, secrets.h and the quiet list every minute")
+    last_check, last_local = 0.0, None
     while True:
-        try:
-            check_once()
-        except Exception as e:     # network down, GitHub unreachable ...: try again later
-            status("error", error=str(e)[-1500:])
-            log(f"check failed: {e}")
-        time.sleep(INTERVAL)
+        local = local_inputs()
+        if time.time() - last_check >= INTERVAL or local != last_local:
+            if last_local is not None and local != last_local:
+                log("secrets.h or the quiet list changed")
+            last_check, last_local = time.time(), local
+            try:
+                check_once()
+            except Exception as e:     # network down, GitHub unreachable ...: try again later
+                status("error", error=str(e)[-1500:])
+                log(f"check failed: {e}")
+        time.sleep(60)
 
 
 if __name__ == "__main__":

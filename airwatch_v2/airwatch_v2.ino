@@ -225,6 +225,8 @@
 #include <ctype.h>
 #include <algorithm>
 #include <esp_core_dump.h>
+#include <esp_ota_ops.h>
+#include <Preferences.h>
 
 // Home Wi-Fi details live in secrets.h, next to this file, so they are never
 // part of this sketch when it is shared. No secrets.h = no maintenance mode.
@@ -809,7 +811,12 @@ constexpr size_t NUM_IGNORED_SSID_TARGETS = sizeof(ignoredSsidTargets) / sizeof(
 #ifndef QUIET_ROUTERS
   #define QUIET_ROUTERS ""
 #endif
-constexpr size_t QUIET_ROUTERS_MAX = 32;
+// The same, from the review page's Quiet buttons: the builder writes it into
+// build_id.h. Both lists are used.
+#ifndef QUIET_ROUTERS_SERVER
+  #define QUIET_ROUTERS_SERVER ""
+#endif
+constexpr size_t QUIET_ROUTERS_MAX = 64;
 constexpr float  QUIET_RADIUS_M    = 300.0f;
 struct QuietRouter { uint8_t mac[6]; float lat; float lon; };
 QuietRouter quietRouters[QUIET_ROUTERS_MAX];
@@ -2377,9 +2384,9 @@ static bool isQuietMac(const uint8_t mac[6]) {
   return false;
 }
 
-// QUIET_ROUTERS: "MAC@lat,lon" entries separated by ';' (or new lines).
-static void parseQuietRouters(const char* list) {
-  numQuietRouters = 0;
+// "MAC@lat,lon" entries separated by ';' (or new lines), added to the list.
+// Returns how many entries could not be read.
+static size_t parseQuietRouters(const char* list) {
   size_t bad = 0;
   const char* p = list;
   while (*p) {
@@ -2401,10 +2408,7 @@ static void parseQuietRouters(const char* list) {
     }
     while (*p && *p != ';' && *p != '\n') ++p;          // next entry
   }
-  if (numQuietRouters || bad)
-    Console.printf("[INIT] Quiet routers: %u (silent only within %.0f m of their spot, with a GPS fix)%s\n",
-                   static_cast<unsigned>(numQuietRouters), QUIET_RADIUS_M,
-                   bad ? " - some QUIET_ROUTERS entries could not be read" : "");
+  return bad;
 }
 
 // Is this address (or a sibling radio of it) currently silenced as a
@@ -2900,6 +2904,10 @@ static void maintExit(const char* why, uint8_t how);
 static void roadEnter(uint32_t now);
 #endif
 static void printResetLog();
+// Update probation (see updateGuardBoot): set just before rebooting into a
+// newly installed build; a build that crashed here is never installed again.
+static void markUpdatePending();
+char updateBadBuild[40] = "";
 static void serviceCore();   // one pass of listening / alerting / hopping (defined near loop())
 
 #if HOME_SYNC
@@ -5423,6 +5431,7 @@ static void webUpdateDone() {
     return;
   }
   webServer.send(200, "text/plain", "OK");
+  markUpdatePending();
   Console.println(F("[WEB] firmware installed, rebooting"));
   webActiveMagic = 0;
   delay(500);
@@ -5476,6 +5485,7 @@ static void maintStartServices() {
   ArduinoOTA.setHostname(DEVICE_HOSTNAME);
   ArduinoOTA.setPassword(WEB_PASSWORD);
   ArduinoOTA.onStart([]() { Console.println(F("[OTA] wireless upload starting")); uploadPause(); });
+  ArduinoOTA.onEnd([]() { markUpdatePending(); });
   ArduinoOTA.onError([](ota_error_t e) { Console.printf("[OTA] error %u\n", static_cast<unsigned>(e)); uploadResume(); });
   ArduinoOTA.begin();                     // also starts mDNS: http://airwatch.local
   MDNS.addService("http", "tcp", 80);
@@ -5776,6 +5786,7 @@ static void checkForUpdate(uint32_t now) {
   if (cut > 0) url = url.substring(0, cut);
   url += "/firmware?have=";
   url += AIRWATCH_BUILD;
+  if (updateBadBuild[0]) { url += "&bad="; url += updateBadBuild; }   // shown on the review page
   HTTPClient http;
   http.setTimeout(20000);
   if (!http.begin(url)) return;
@@ -5796,6 +5807,11 @@ static void checkForUpdate(uint32_t now) {
   const int len = http.getSize();
   const String build = http.header("X-Build");
   const String md5 = http.header("X-MD5");
+  if (updateBadBuild[0] && build == updateBadBuild) {
+    Console.printf("[UPDATE] skipping build %s: it crashed here before (waiting for a newer one)\n", build.c_str());
+    http.end();
+    return;
+  }
   if (len <= 0 || md5.length() != 32 || build.length() == 0) {
     Console.println(F("[UPDATE] server reply incomplete - skipped"));
     http.end();
@@ -5819,6 +5835,7 @@ static void checkForUpdate(uint32_t now) {
     showNotice("UPDATE FAIL", "kept old firmware", millis());
     return;
   }
+  markUpdatePending();
   Console.printf("[UPDATE] %s installed, rebooting\n", build.c_str());
   showNotice("UPDATED", build.c_str(), millis());
   refreshDisplay(true);
@@ -5970,6 +5987,81 @@ static void homeTick(uint32_t now) {
 #endif  // HOME_SYNC
 
 // ============================================================
+// UPDATE PROBATION: going back after a bad update
+// ============================================================
+// The firmware that installs an update (automatic, web page or ArduinoOTA)
+// marks it "pending". The new build counts its own crash restarts until it
+// has run UPDATE_PROVEN_MS in one go; after UPDATE_MAX_CRASHES it switches
+// back to the previous firmware, still in the other slot, and records its
+// own name as bad so it is never installed again (a new commit gets a new
+// name). Brownouts don't count: that is the car supply, not the firmware.
+constexpr uint8_t  UPDATE_MAX_CRASHES = 3;
+constexpr uint32_t UPDATE_PROVEN_MS   = 5UL * 60UL * 1000UL;
+static bool updateProbation = false;
+
+static void markUpdatePending() {
+  Preferences p;
+  if (!p.begin("upd", false)) return;
+  p.putBool("pending", true);
+  p.putUChar("crashes", 0);
+  p.end();
+}
+
+static bool resetWasCrash(esp_reset_reason_t r) {
+  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
+}
+
+// First thing in setup(), before anything that could be what crashes.
+static void updateGuardBoot() {
+  Preferences p;
+  if (!p.begin("upd", false)) return;
+  strncpy(updateBadBuild, p.getString("bad", "").c_str(), sizeof(updateBadBuild) - 1);
+  if (p.getBool("pending", false)) {
+    uint8_t crashes = p.getUChar("crashes", 0);
+    if (resetWasCrash(esp_reset_reason())) p.putUChar("crashes", ++crashes);
+    const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
+    esp_app_desc_t desc;
+    if (crashes >= UPDATE_MAX_CRASHES && other && esp_ota_get_partition_description(other, &desc) == ESP_OK) {
+      Console.printf("[UPDATE] build %s crashed %u times since it was installed: going back to the "
+                     "previous firmware (%s)\n", AIRWATCH_BUILD, static_cast<unsigned>(crashes), desc.version);
+      p.putString("bad", AIRWATCH_BUILD);
+      p.putBool("pending", false);
+      p.putUChar("crashes", 0);
+      p.end();
+      if (esp_ota_set_boot_partition(other) == ESP_OK) {
+        delay(300);
+        esp_restart();
+      }
+      Console.println(F("[UPDATE] could not switch back - staying on this build"));
+      return;
+    }
+    if (crashes >= UPDATE_MAX_CRASHES) {
+      p.putBool("pending", false);         // nothing valid to go back to
+    } else {
+      updateProbation = true;
+      Console.printf("[UPDATE] new build %s: kept once it runs %lu min without a crash (%u so far)\n",
+                     AIRWATCH_BUILD, static_cast<unsigned long>(UPDATE_PROVEN_MS / 60000UL),
+                     static_cast<unsigned>(crashes));
+    }
+  }
+  p.end();
+  if (updateBadBuild[0]) Console.printf("[UPDATE] will not install build %s again (it crashed here)\n", updateBadBuild);
+}
+
+static void updateGuardTick(uint32_t now) {
+  if (!updateProbation || now < UPDATE_PROVEN_MS) return;
+  updateProbation = false;
+  Preferences p;
+  if (p.begin("upd", false)) {
+    p.putBool("pending", false);
+    p.putUChar("crashes", 0);
+    p.end();
+  }
+  Console.printf("[UPDATE] build %s ran %lu min without a crash: kept\n", AIRWATCH_BUILD,
+                 static_cast<unsigned long>(UPDATE_PROVEN_MS / 60000UL));
+}
+
+// ============================================================
 // WHY DID IT LAST RESTART?
 // ============================================================
 static const char* resetReasonText(esp_reset_reason_t r) {
@@ -6098,6 +6190,7 @@ void setup() {
   Serial.setTxTimeoutMs(0);
 #endif
   delay(100);
+  updateGuardBoot();   // may switch back to the previous firmware and restart
 
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
@@ -6130,7 +6223,14 @@ void setup() {
   if (!validateSignatureDatabases()) {
     fatalInitError("Database sanity check failed");
   }
-  parseQuietRouters(QUIET_ROUTERS);    // before capture starts
+  {                                    // before capture starts
+    numQuietRouters = 0;
+    const size_t bad = parseQuietRouters(QUIET_ROUTERS) + parseQuietRouters(QUIET_ROUTERS_SERVER);
+    if (numQuietRouters || bad)
+      Console.printf("[INIT] Quiet routers: %u (silent only within %.0f m of their spot, with a GPS fix)%s\n",
+                     static_cast<unsigned>(numQuietRouters), QUIET_RADIUS_M,
+                     bad ? " - some entries could not be read, or more than the 64 allowed" : "");
+  }
 #if HOME_SYNC && defined(HOME_WIFI_BSSID)
   parseHomeBssids(HOME_WIFI_BSSID);   // read by the capture callback: fill it before promiscuous mode
 #endif
@@ -6403,6 +6503,7 @@ static void serviceCore() {
 void loop() {
   serviceCore();
   const uint32_t now = millis();
+  updateGuardTick(now);
 
 #if ENABLE_MARK_LOG
   markButtonTick(now);

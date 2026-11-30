@@ -59,6 +59,8 @@ const KIND={hit:"Confirmed",miss:"Missed",false:"False alarm",none:"Nothing ther
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const get=async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+": "+r.status);return r.json()};
+const post=async(u,body)=>{const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-AirWatch":"1"},body:JSON.stringify(body)});
+ if(!r.ok)throw new Error(await r.text());return r.json()};
 const when=t=>t?new Date(t).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
 const kindTag=k=>`<span class="tag k-${k}">${KIND[k]||k}</span>`;
 const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t)}</span>`;
@@ -109,6 +111,7 @@ async overview(){
    <div class="card"><b>Firmware</b><p class="msg">${cur
      ?`Newest build: <b>${esc(cur.build)}</b>${cur.message?" &ndash; "+esc(cur.message):""} (built ${esc(cur.built_at||"?")}, ${(cur.size/1024|0)} KB, <a href="firmware/current.bin">download</a>).`
      :"No build yet: add the airwatch-builder service (README: Automatic firmware updates)."}
+     ${bd&&bd.bad?`<br><span class="t-HIGH">The board went back to its previous firmware: build ${esc(bd.bad)} crashed after installing, and it won't install that one again.</span><br>`:""}
      ${bd?` The board last checked in ${esc(bd.at)} running <b class="${cur&&bd.have===cur.build?"":"t-LOW"}">${esc(bd.have||"?")}</b>${cur&&bd.have===cur.build?" (current)":cur?" (updates on its next arrival)":""}.`:""}
      ${b?` Builder: ${esc(b.result)} at ${esc(b.at)}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
    <div class="card"><b>Dropped frames</b><p class="msg">The board's queues overflowed. <b>Target</b> drops are frames from matching devices
@@ -202,15 +205,25 @@ async repeat(){
     <td>${e.police_drives.join(", ")}</td><td>${e.other_drives.join(", ")||"none"}</td><td>${e.best}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Needs police sightings in at least two places, on two drives.</td></tr>'}</tbody></table></div></div>`;
 },
 async fixed(){
-  const f=await get("api/fixed");
+  const [f,q]=await Promise.all([get("api/fixed"),get("api/quiet")]),quiet=new Set(q.map(e=>e.mac));
+  const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
   $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 300 m) on different drives: most likely a router on a building,
-   not a vehicle. For you to review; nothing is silenced automatically. To silence one, copy its entry into <code>QUIET_ROUTERS</code> in the builder's
-   <code>secrets.h</code>: it stays in the logs, and is silent only within 300 m of this spot (with a GPS fix), so if it is really in a vehicle it still alerts elsewhere.</p><div class="scroll"><table>
-   <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th>QUIET_ROUTERS entry</th></tr></thead><tbody id="fxb">
+   not a vehicle. Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
+   so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The builder picks the change up within a minute;
+   the board gets it the next time it arrives home.</p><div class="scroll"><table>
+   <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th></th></tr></thead><tbody id="fxb">
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
     <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
-    <td>${e.stationary?`<button class="b" data-copy="${esc(e.quiet)}" style="padding:2px 8px;font-size:12px;cursor:pointer">copy</button>`:""}</td></tr>`).join("")||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>`;
-  $("#fxb").onclick=e=>{const b=e.target.closest("[data-copy]");if(!b)return;navigator.clipboard?.writeText(b.dataset.copy).then(()=>{b.textContent="copied";setTimeout(()=>b.textContent="copy",1200)})};
+    <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
+      :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
+      :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
+    ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
+   <div class="card" style="margin-top:12px"><b>Quiet list</b> <span class="msg">(${q.length} of 64; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>
+   <table><tbody id="fxq">${q.map(e=>`<tr><td class="mono">${esc(e.mac)}</td><td>${esc(e.note)}</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td><button class="b" data-rm="${esc(e.mac)}" ${qb}>remove</button></td></tr>`).join("")||'<tr><td class="msg">Empty.</td></tr>'}</tbody></table></div>`;
+  $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm]");if(!b)return;b.disabled=true;
+   try{await post("api/quiet",b.dataset.add?{add:JSON.parse(b.dataset.add)}:{remove:b.dataset.rm});await LOADERS.fixed()}
+   catch(err){b.disabled=false;alert("Could not change the quiet list: "+err.message)}};
 },
 async "map-tab"(){
   const d=await get("api/map");

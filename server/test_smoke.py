@@ -75,5 +75,27 @@ with tempfile.TemporaryDirectory() as d:
     fw = json.loads(get("/api/firmware")[1])
     assert fw["current"]["build"] == "abc1234.beef" and fw["board"]["have"] == "abc1234.beef"
     assert get("/firmware/current.bin")[1] == image
+    assert get("/firmware?have=dev&bad=x1.beef")[0] == 200
+    assert json.loads(get("/api/firmware")[1])["board"]["bad"] == "x1.beef"
+
+    # quiet list: add, re-add (replaces), remove; refused without the page's header
+    def post(body, header=True):
+        req = urllib.request.Request(base + "/api/quiet", data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-AirWatch": "1"} if header else {})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, None
+    assert post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 37.5, "lon": -77.5, "note": "shop\n#x"}}, header=False)[0] == 403
+    code, q = post({"add": {"mac": "00:30:44:aa:bb:cc", "lat": 37.5, "lon": -77.5, "note": "shop\n#x"}})
+    assert code == 200 and q == [{"mac": "00:30:44:AA:BB:CC", "lat": 37.5, "lon": -77.5, "note": "shop  x"}]
+    code, q = post({"add": {"mac": "00:30:44:AA:BB:CC", "lat": 37.6, "lon": -77.6}})
+    assert len(q) == 1 and q[0]["lat"] == 37.6
+    assert post({"add": {"mac": "nope", "lat": 1, "lon": 2}})[0] == 400
+    post({"add": {"mac": "D4:13:F8:00:00:01", "lat": 37.1, "lon": -77.1}})
+    code, q = post({"remove": "00:30:44:aa:bb:cc"})
+    assert [e["mac"] for e in q] == ["D4:13:F8:00:00:01"]
+    assert json.loads(get("/api/quiet")[1]) == q
     srv.shutdown()
 print("smoke test ok")

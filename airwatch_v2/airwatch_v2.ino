@@ -2068,6 +2068,19 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
     offset += 2 + tagLen;
   }
 
+  // The same SURFboard gear by its factory network name ("SBG6700AC-CBA9A"):
+  // its WPS fields do not always name the model (drive 128 beeped on one
+  // after the WPS check went in).
+  if (out.wpsMatch && out.wpsMatch->category != CAT_HIGH_CONF && out.ssidLen >= 3) {
+    char head[12];
+    const size_t n = std::min<size_t>(out.ssidLen, sizeof(head) - 1);
+    memcpy(head, out.ssid, n);
+    head[n] = '\0';
+    normalizeStringUpper(head);
+    if (strncmp(head, "SBG", 3) == 0 || strncmp(head, "SB6", 3) == 0 || strncmp(head, "SB8", 3) == 0 ||
+        strncmp(head, "ARRIS", 5) == 0 || strncmp(head, "SURFBOARD", 9) == 0)
+      out.wpsMatch = nullptr;
+  }
   out.bytesConsumed = offset;
   out.structurallyComplete = (offset == len);
 }

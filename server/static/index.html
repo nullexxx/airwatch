@@ -242,15 +242,18 @@ async fixed(){
   const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
   $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 300 m) on different drives: most likely a router on a building,
-   not a vehicle. Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
+   not a vehicle. It needs the same spot on <b>3 drives</b> to count as stationary (2 = "watching"), and nothing within 500 m of a place you
+   marked police can be quieted (officers park in the same places). Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
    so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The board fetches the list the next time it arrives home
    (no rebuild).</p><div class="scroll"><table>
    <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th></th></tr></thead><tbody id="fxb">
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
-    <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
       :viaSib(e)?`<span class="t-QUIET" title="Another radio of the same router is on the quiet list">quiet (via ${esc(viaSib(e).mac)})</span>`
       :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
+      :e.near_police_m!=null?`<span class="t-HIGH" title="Within ${e.near_police_m} m of a place you marked police: officers park in the same spots">near a police spot: can't quiet</span>`
+      :e.watching?`<span class="msg" title="Needs the same spot on 3 different drives before it counts as stationary">watching (${e.drives.length} of 3 drives)</span>`
       :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
    <div class="card" style="margin-top:12px"><b>Quiet list</b> <span class="msg">(${q.length} of 64; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>

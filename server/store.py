@@ -466,8 +466,11 @@ class Store:
             return {"alerting": alerting[:100], "sightings": sightings[:200],
                     "police_drive_count": len({marks[i]["drive"] for i in police_ids})}
 
-    def fixed(self, radius_m=300):
-        """Transmitters that alerted and keep turning up at the same spot on different drives."""
+    def fixed(self, radius_m=300, min_drives=3, police_spot_m=500):
+        """Transmitters that alerted and keep turning up at the same spot on different drives.
+        Stationary needs min_drives separate drives (two can be coincidence or a habit). Anything
+        within police_spot_m of a place you marked police can't be quieted: officers park in the
+        same spots (a radar spot in the median, a station lot), so "stationary" there may be them."""
         with self.db() as c:
             alerted = {r[0] for r in c.execute("SELECT mac FROM alerts UNION SELECT mac FROM lines "
                                                "WHERE kind IN ('ALERT','EARLIER') OR alerted IS NOT NULL")}
@@ -484,6 +487,8 @@ class Store:
             police_marks = {r["id"] for r in c.execute("SELECT id, drive, mark, saw FROM marks")
                             if saw.get((r["drive"], r["mark"]), r["saw"]) == "POLICE"}
             at_police = {r["mac"] for r in c.execute("SELECT mark_id, mac FROM lines") if r["mark_id"] in police_marks}
+            police_spots = [(r["lat"], r["lon"]) for r in c.execute("SELECT id, lat, lon FROM marks WHERE lat IS NOT NULL")
+                            if r["id"] in police_marks]
             info = {r["mac"]: dict(r) for r in c.execute(
                 "SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, MAX(tier) AS tier FROM "
                 "(SELECT mac, label, ssid, tier FROM alerts UNION ALL SELECT mac, label, ssid, tier FROM lines "
@@ -500,11 +505,14 @@ class Store:
             spread = max(dist_m(lat, lon, p[1], p[2]) for p in pts)
             i = info.get(mac, {})
             quiet = f"{mac}@{lat:.5f},{lon:.5f};"     # one QUIET_ROUTERS entry (secrets.h)
+            near = min((dist_m(lat, lon, p[0], p[1]) for p in police_spots), default=None)
             out.append({"mac": mac, "label": i.get("label"), "ssid": i.get("ssid"), "tier": i.get("tier"),
                         "vendor": self.vendor(mac), "drives": drives, "lat": round(lat, 5), "lon": round(lon, 5),
-                        "spread_m": round(spread), "stationary": spread <= radius_m, "quiet": quiet,
-                        "at_police": mac in at_police})
-        out.sort(key=lambda e: (not e["stationary"], -len(e["drives"])))
+                        "spread_m": round(spread), "stationary": spread <= radius_m and len(drives) >= min_drives,
+                        "watching": spread <= radius_m and len(drives) < min_drives, "quiet": quiet,
+                        "at_police": mac in at_police,
+                        "near_police_m": round(near) if near is not None and near <= police_spot_m else None})
+        out.sort(key=lambda e: (not e["stationary"], not e["watching"], -len(e["drives"])))
         return out
 
     def police(self):

@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS lines(
   ssid TEXT, name TEXT, cid TEXT, svc TEXT, wps TEXT, vie TEXT, frames TEXT, peer TEXT,
   secs INT, first_ms INT, addr TEXT, adv TEXT, alerted TEXT, tier TEXT, src TEXT, label TEXT,
   why TEXT, at_lat REAL, at_lon REAL, at_mph REAL, ago_ms INT, tl TEXT,
-  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, raw TEXT);
+  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, fp TEXT, raw TEXT);
 CREATE INDEX IF NOT EXISTS lines_mac ON lines(mac);
 CREATE INDEX IF NOT EXISTS lines_mark ON lines(mark_id);
 CREATE TABLE IF NOT EXISTS notes(drive INT, mark INT, saw TEXT, text TEXT, raw TEXT UNIQUE);
@@ -87,6 +87,32 @@ def _decode(row):
 
 
 _BT_BASE = bytes.fromhex("FB349B5F8000008000100000")
+
+
+# What the board writes in alerted=: only these tiers made a sound. QUIET and
+# IGNORED_FLEET were silenced, so they are neither "caught" nor a police hint.
+ALERT_TIERS = ("HIGH", "LOW", "ECHO")
+
+
+def ble_maker_data(adv_hex):
+    """Manufacturer-specific data in a raw advert, as "CCCC:PPPP" (company ID,
+    then its first two payload bytes, which usually say what kind of message
+    or device it is). Logged as a finder detail only."""
+    out = []
+    try:
+        b = bytes.fromhex(adv_hex or "")
+    except ValueError:
+        return out
+    i = 0
+    while i + 1 < len(b):
+        n = b[i]
+        if n == 0 or i + 1 + n > len(b):
+            break
+        t, d = b[i + 1], b[i + 2:i + 1 + n]
+        if t == 0xFF and len(d) >= 4:
+            out.append(f"{d[1]:02X}{d[0]:02X}:{d[2]:02X}{d[3]:02X}")
+        i += 1 + n
+    return out
 
 
 def ble_services(adv_hex):
@@ -223,14 +249,14 @@ class Store:
                     c.executemany(
                         "INSERT INTO lines(mark_id,kind,mac,rssi,best,ch,ssid,name,cid,svc,wps,vie,frames,peer,"
                         "secs,first_ms,addr,adv,alerted,tier,src,label,why,at_lat,at_lon,at_mph,ago_ms,tl,"
-                        "from_lat,from_lon,to_lat,to_lon,probes,raw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "from_lat,from_lon,to_lat,to_lon,probes,fp,raw) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         [(mid, l["kind"], l["mac"], l["rssi"], l["best"], l["ch"], l["ssid"], l["name"],
                           l["cid"], l["svc"], l["wps"], l["vie"], l["frames"], l["peer"], l["secs"],
                           l["first_ms"], l["addr"], l["adv"], l["alerted"], l["tier"], l["src"], l["label"],
                           l["why"], l["at_lat"], l["at_lon"], l["at_mph"], l["ago_ms"],
                           json.dumps(l["tl"]) if l["tl"] else None, *l["from"], *l["to"],
-                          "|".join(l["probes"]) if l["probes"] else None, l["raw"])
+                          "|".join(l["probes"]) if l["probes"] else None, l["fp"], l["raw"])
                          for l in m["lines"]])
                 c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw) VALUES(?,?,?,?,?)",
                               [(n["drive"], n["mark"], n["saw"], n["text"], n["raw"]) for n in notes])
@@ -305,14 +331,33 @@ class Store:
         with self.db() as c:
             for r in c.execute("SELECT drive, header FROM marks"):
                 d = logparse.kv(r["header"] or "")
-                e = per.setdefault(r["drive"], {"drive": r["drive"], "drops": 0, "ble_drops": 0, "obs_dropped": 0})
-                for k in ("drops", "ble_drops", "obs_dropped"):
+                e = per.setdefault(r["drive"], {"drive": r["drive"], "drops": 0, "ble_drops": 0, "obs_dropped": 0,
+                                                "ie_over": 0, "evicted": 0, "queues": {}, "health": False})
+                for k in ("drops", "ble_drops", "obs_dropped", "ie_over", "evicted"):
                     try:
                         e[k] = max(e[k], int(d.get(k, 0)))
                     except ValueError:
                         pass
-        return sorted((e for e in per.values() if e["drops"] or e["ble_drops"] or e["obs_dropped"]),
-                      key=lambda e: -e["drive"])
+                # queue peaks "used/size" (capture health, newer firmware)
+                for q in ("q_ie", "q_hdr", "q_ble"):
+                    m = re.fullmatch(r"(\d+)/(\d+)", d.get(q, ""))
+                    if m:
+                        e["health"] = True
+                        used, size = int(m.group(1)), int(m.group(2))
+                        if used >= e["queues"].get(q, (0, size))[0]:
+                            e["queues"][q] = (used, size)
+        out = []
+        for e in per.values():
+            if not (e["drops"] or e["ble_drops"] or e["obs_dropped"] or e["health"]):
+                continue
+            # the fullest queue, as a share of its size: near 100% = frames were about to be lost
+            worst = max(e["queues"].items(), key=lambda kv: kv[1][0] / max(kv[1][1], 1), default=None)
+            e["queue_peak"] = (f"{ {'q_ie': 'details', 'q_hdr': 'headers', 'q_ble': 'Bluetooth'}[worst[0]]} "
+                               f"{worst[1][0]}/{worst[1][1]}") if worst else None
+            e["queue_full"] = bool(worst and worst[1][0] >= worst[1][1])
+            del e["queues"]
+            out.append(e)
+        return sorted(out, key=lambda e: -e["drive"])[:30]
 
     def marks(self):
         with self.db() as c:
@@ -482,7 +527,7 @@ class Store:
                 for l in c.execute("SELECT * FROM lines WHERE mark_id=? AND kind IN ('WIFI','BLE')", (m["id"],)):
                     n, nothing = counts.get(l["mac"], (1, 0))
                     vendor = self.vendor(l["mac"], l["cid"])
-                    hint = any(h in vendor.upper() for h in POLICE_HINTS) or bool(l["alerted"])
+                    hint = any(h in vendor.upper() for h in POLICE_HINTS) or l["alerted"] in ALERT_TIERS
                     home = bool(HOME_SSID.match(l["ssid"] or "")) or any(h in vendor.upper() for h in HOME_VENDOR)
                     # rare = heard in few other marks; strong = close to you; home gear ranks down;
                     # heard for a while WHILE MOVING = more likely in the vehicle than a house
@@ -567,12 +612,15 @@ class Store:
         with self.db() as c:
             snaps = {m["id"]: m for m in self._marks(c, samples=True)}
             police = {i for i, m in snaps.items() if m["saw_effective"] == "POLICE"}
-            base = set(snaps) - police
+            # Background samples taken while something was alerting are left out of
+            # the baseline: they would count the alerting device against itself.
+            during = {i for i, m in snaps.items() if m["saw"] == "AUTO" and m["type"] == "DURING_ALERT"}
+            base = set(snaps) - police - during
             feats = {}   # (type, value) -> {"police": set(mark ids), "base": set(mark ids), "ex": [...], "caught": bool}
             for l in c.execute("SELECT mark_id, kind, mac, rssi, ssid, name, cid, adv, wps, vie, frames, probes, "
-                               "alerted FROM lines WHERE kind IN ('WIFI','BLE')"):
+                               "fp, alerted FROM lines WHERE kind IN ('WIFI','BLE')"):
                 mid = l["mark_id"]
-                if mid not in snaps:
+                if mid not in snaps or mid in during:
                     continue
                 keys = []
                 ssid, frames = l["ssid"], l["frames"] or ""
@@ -592,19 +640,22 @@ class Store:
                     for o in (l["vie"] or "").split(","):
                         if len(o) == 6:
                             keys.append(("Beacon vendor code", o.upper()))
+                    if l["fp"]:
+                        keys.append(("Wi-Fi fingerprint", l["fp"]))
                 else:
                     if l["name"] and len(re.sub(r"[^0-9A-Za-z]", "", l["name"])) >= 3:   # not "." junk
                         keys.append(("Bluetooth name", l["name"]))
                     if l["cid"] and l["cid"].upper() not in ("FFFF", "0000"):   # placeholder IDs
                         keys.append(("Bluetooth company", l["cid"].upper()))
                     keys += [("Bluetooth service", f"{u:04X}") for u in ble_services(l["adv"])]
+                    keys += [("Bluetooth maker data", x) for x in ble_maker_data(l["adv"])]
                 v = self.vendors.for_mac(l["mac"])
                 if v and v != "(random)":
                     keys.append(("Vendor", v))
                 for k in keys:
                     e = feats.setdefault(k, {"police": set(), "base": set(), "ex": [], "caught": False, "macs": set()})
                     (e["police"] if mid in police else e["base"]).add(mid)
-                    e["caught"] |= bool(l["alerted"])
+                    e["caught"] |= l["alerted"] in ALERT_TIERS
                     e["macs"].add(l["mac"])
                     if mid in police and len(e["ex"]) < 3:
                         m = snaps[mid]
@@ -634,6 +685,7 @@ class Store:
                         "places": len(places), "drives": sorted(drives), "police_marks": len(e["police"]),
                         "base_hits": len(e["base"]), "lift": round(lift, 1), "score": round(score, 2),
                         "caught": e["caught"], "devices": len(e["macs"]), "examples": e["ex"],
+                        "early": len(drives) < 3,      # fewer than 3 drives: could be coincidence
                         "suggest": self._suggest(typ, val, e["macs"])})
         out.sort(key=lambda x: -x["score"])
         return {"candidates": out[:1000], "police_snapshots": n_pol, "baseline_snapshots": n_base}
@@ -643,6 +695,8 @@ class Store:
             return self.vendors.for_cid(val)
         if typ == "Beacon vendor code":
             return self.vendors.for_mac(val + "000000")
+        if typ == "Bluetooth maker data":
+            return self.vendors.for_cid(val.split(":")[0])
         return ""
 
     def _suggest(self, typ, val, macs):

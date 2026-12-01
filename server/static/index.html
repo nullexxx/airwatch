@@ -127,12 +127,15 @@ async overview(){
    problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.</p>
    ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table>`
    :'<p class="msg">None reported. (Sent on arrival from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Dropped frames</b><p class="msg">The board's queues overflowed. <b>Target</b> drops are frames from matching devices
-   (they can delay or miss an alert); <b>background</b> drops only thin out marks and samples. Counts are per drive, from power-on.
-   If target drops show up regularly, tell Claude: the queue sizes can be raised.</p>
-   ${dr.length?`<table><thead><tr><th>Drive</th><th>Target Wi-Fi</th><th>Target Bluetooth</th><th>Background</th></tr></thead><tbody>
-   ${dr.map(d=>`<tr><td>${d.drive}</td><td class="${d.drops?"t-HIGH":""}">${d.drops}</td><td class="${d.ble_drops?"t-HIGH":""}">${d.ble_drops}</td><td>${d.obs_dropped}</td></tr>`).join("")}</tbody></table>`
-   :'<p class="msg">None recorded. (Target drops are logged from this firmware version on.)</p>'}</div>`;
+   <div class="card"><b>Capture health</b><p class="msg">Per drive, from power-on. <b>Target</b> drops are frames from matching devices
+   that were lost (they can delay or miss an alert); <b>background</b> drops only thin out marks and samples. <b>Cut off</b> = frames too long to
+   read whole (anything past the limit can't match). <b>Fullest queue</b> = how close the board's busiest buffer came to overflowing
+   (<span class="t-HIGH">red</span> = it was full). <b>Pushed out</b> = tracked devices dropped because too many were in range.
+   If red shows up regularly, tell Claude: buffer sizes can be raised.</p>
+   ${dr.length?`<div class="scroll"><table><thead><tr><th>Drive</th><th>Target Wi-Fi</th><th>Target Bluetooth</th><th>Background</th><th>Cut off</th><th>Fullest queue</th><th>Pushed out</th></tr></thead><tbody>
+   ${dr.map(d=>`<tr><td>${d.drive}</td><td class="${d.drops?"t-HIGH":""}">${d.drops}</td><td class="${d.ble_drops?"t-HIGH":""}">${d.ble_drops}</td><td>${d.obs_dropped}</td>
+    <td>${d.ie_over||""}</td><td class="${d.queue_full?"t-HIGH":""}">${esc(d.queue_peak||"")}</td><td class="${d.evicted?"t-LOW":""}">${d.evicted||""}</td></tr>`).join("")}</tbody></table></div>`
+   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}</div>`;
 },
 async marks(){
   const ms=await get("api/marks");
@@ -183,7 +186,8 @@ async finder(){
    beacons, WPS model, Bluetooth company / services / name), counted where you saw police
    (${f.police_snapshots} sightings) versus everywhere else (${f.baseline_snapshots} other marks and background samples).
    Top of the list = heard at police sightings in several places and rarely otherwise: a candidate signature.
-   "Already caught" = it already makes the board alert. Copy the suggested line and send it to Claude (or edit the firmware) to add it, at MAYBE first.</p>
+   "Already caught" = it already makes the board alert (silenced Fire/EMS and quiet routers don't count). "Too early" = seen at police marks on fewer than
+   3 different drives: wait for more before trusting it. Wi-Fi fingerprints and Bluetooth maker data are recorded for discovery only; nothing alerts on them yet. Copy the suggested line and send it to Claude (or edit the firmware) to add it, at MAYBE first.</p>
    <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input type="search" id="fq" placeholder="Filter…" style="max-width:300px">
    <select id="ft" style="max-width:220px"><option value="">All kinds</option>${types.map(t=>`<option>${esc(t)}</option>`).join("")}</select>
    <label class="msg"><input type="checkbox" id="fn"> hide already caught</label><label class="msg"><input type="checkbox" id="fm"> only 2+ places</label></div>
@@ -192,7 +196,7 @@ async finder(){
   const draw=()=>{const q=$("#fq").value.toLowerCase(),t=$("#ft").value,hc=$("#fn").checked,mp=$("#fm").checked;
    const rows=f.candidates.filter(c=>(!t||c.type===t)&&(!hc||!c.caught)&&(!mp||c.places>1)&&(!q||JSON.stringify(c).toLowerCase().includes(q)));
    $("#fb").innerHTML=rows.map(c=>`<tr><td>${c.score}</td><td>${esc(c.type)}</td><td><b>${esc(c.value)}</b>${c.label?`<div class="msg">${esc(c.label)}</div>`:""}
-    ${c.caught?'<div class="t-LOW">already caught</div>':""}<div class="msg mono">${c.examples.map(x=>`${esc(x.mac)} ${x.rssi??""} (D${x.drive}·${x.mark})`).join("<br>")}</div></td>
+    ${c.caught?'<div class="t-LOW">already caught</div>':""}${c.early?'<div class="msg" title="Seen on fewer than 3 different drives: could still be coincidence">too early (fewer than 3 drives)</div>':""}<div class="msg mono">${c.examples.map(x=>`${esc(x.mac)} ${x.rssi??""} (D${x.drive}·${x.mark})`).join("<br>")}</div></td>
     <td>${c.places}</td><td data-v="${c.drives.length}">${c.drives.join(", ")}</td><td data-v="${c.base_hits}">${c.base_hits} of ${f.baseline_snapshots}</td><td>${c.lift}</td><td>${c.devices}</td>
     <td><code>${esc(c.suggest)}</code> <button class="b" data-copy="${esc(c.suggest)}" style="padding:2px 8px;font-size:12px;cursor:pointer">copy</button></td></tr>`).join("")
     ||'<tr><td colspan="9" class="msg">Nothing yet: needs marks where you saw police.</td></tr>'};

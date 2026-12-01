@@ -6,15 +6,17 @@ import logparse
 from store import Store
 from vendors import Vendors
 
-MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
-WIFI 00:30:44:12:34:56 frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 alerted=LOW
+MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 ie_over=3 q_ie=10/10 q_hdr=12/64 q_ble=2/24 evicted=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
+WIFI 00:30:44:12:34:56 frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 fp=1A2B3C4D alerted=LOW
 WIFI 10:74:6F:00:00:01 frames=P ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt"
-BLE  00:25:DF:00:00:02 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE
+BLE  00:25:DF:00:00:02 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE07FF4C0012020003 alerted=QUIET
 ALERT 00:30:44:12:34:56 tier=LOW src=WIFI rssi=-59 ch=6 ago=1844ms seen=21 in_range_for=14s beeped=yes label="Cradlepoint GW" ssid="GRTC-MT Wifi" best=-55 at=40.64202,-75.49477 mph=32 tl=-80,,-60,-55 from=40.642,-75.495 to=40.6423,-75.4941 why=[PRF_LO|]
 #NOTE drive=7 mark=1 saw=POLICE text="patrol truck"
 """
 SAMPLES = """#SAMPLE drive=8 n=1 type=NO_ALERT uptime=400s heard=1 obs_dropped=0 time=2026-11-26T12:00:00Z lat=40.7 lon=-75.4 mph=45 alerting=NONE
 WIFI AC:91:9B:00:00:03 frames=BR ch=1 rssi=-70 secs=5 ago=500ms first=20000ms ssid="HomeNet_1234"
+#SAMPLE drive=8 n=2 type=DURING_ALERT uptime=700s heard=1 obs_dropped=0 time=2026-11-26T12:05:00Z lat=40.8 lon=-75.4 mph=40 alerting=LOW
+WIFI 00:30:44:12:34:57 frames=BR ch=6 rssi=-60 secs=5 ago=500ms first=9000ms ssid="Other" fp=1A2B3C4D alerted=LOW
 """
 ALERTS = """A drive=7 up=467 time=2026-11-25T18:29:02Z tier=LOW src=WIFI mac=00:30:44:12:34:56 best=-48 ch=6 dur=32 seen=44 label="Cradlepoint GW" ssid="GRTC-MT Wifi" at=40.64222,-75.49419 mph=8 tl=-70,-60 from=40.642,-75.495 to=40.6423,-75.4941 moved=640 cluster=yes why=[PRF_LO|]
 """
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory() as d:
             f.write(text)
     s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
     s.ingest_all()
-    assert s.summary()["marks"] == 1 and s.summary()["samples"] == 1
+    assert s.summary()["marks"] == 1 and s.summary()["samples"] == 2
     for fn in (s.marks, s.journal, s.repeat, s.fixed, s.police, s.map, s.drives, s.finder):
         fn()
     assert s.mark(s.marks()[0]["id"])["lines"]
@@ -46,7 +48,16 @@ with tempfile.TemporaryDirectory() as d:
     assert any(c["secs"] == 9 for c in s.police()["sightings"][0]["candidates"])
     j = s.journal()["alerts"][0]
     assert j["moved"] == 640 and j["cluster"] == 1
-    assert s.drops() == [{"drive": 7, "drops": 1, "ble_drops": 0, "obs_dropped": 2}]
+    dr = s.drops()[0]
+    assert dr["drive"] == 7 and dr["drops"] == 1 and dr["ie_over"] == 3
+    assert dr["queue_peak"] == "details 10/10" and dr["queue_full"]
+    import store
+    assert store.ble_maker_data("07FF4C0012020003") == ["004C:1202"]
+    f = {(c["type"], c["value"]): c for c in s.finder()["candidates"]}
+    assert f[("Wi-Fi fingerprint", "1A2B3C4D")]["caught"]           # alerted=LOW
+    assert f[("Wi-Fi fingerprint", "1A2B3C4D")]["early"]            # one drive only
+    assert f[("Wi-Fi fingerprint", "1A2B3C4D")]["base_hits"] == 0   # the DURING_ALERT sample is left out
+    assert not f[("Bluetooth maker data", "004C:1202")]["caught"]   # alerted=QUIET is not "caught"
     assert any(c["value"] == "govt" for c in s.finder()["candidates"])
 
 # The firmware endpoint, over real HTTP: 404 before any build, the image to

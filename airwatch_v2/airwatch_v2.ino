@@ -1007,6 +1007,7 @@ struct Observation {
   uint8_t  peer[6];        // Wi-Fi: the unicast address it was sending to
   uint8_t  ouis[OBS_MAX_VENDOR_OUIS * 3];
   uint8_t  detail[OBS_DETAIL_LEN];   // BLE: raw advert. Wi-Fi: WPS text, NUL-terminated
+  uint32_t fp;             // Wi-Fi: layout fingerprint of its beacon / probe (0 = none)
 };
 
 struct RecentEntry {
@@ -1032,6 +1033,7 @@ struct RecentEntry {
   bool     marked;         // already written to the log during this stay in range
   int8_t   markedRssi;     // bestRssi when it was last written
   uint32_t markedAt;       // when it was last written
+  uint32_t fp;             // Wi-Fi: layout fingerprint (see obsExtractIeDetail), 0 = none
 };
 
 // Small always-in-RAM companion of recentTable[], one per slot, holding
@@ -1329,6 +1331,7 @@ uint16_t mgmtQueueWatermarkBoot         = 0;
 uint16_t mgmtQueueWatermarkInterval     = 0;
 uint16_t headerQueueWatermarkBoot       = 0;
 uint16_t headerQueueWatermarkInterval   = 0;
+uint16_t bleQueueWatermarkBoot          = 0;
 
 uint32_t cacheEvictions            = 0;
 uint32_t sightingCount             = 0;
@@ -1863,20 +1866,47 @@ static bool patternMatches(const char* text, const char* pattern, MatchMode mode
   return false;
 }
 
+// Several entries can match one name ("VISTA-POLICE" is both VISTA and
+// POLICE): the strongest category wins (POLICE over MAYBE over MINOR), then
+// the longer, more specific pattern. Table order no longer matters.
+static inline bool strongerTarget(TargetCategory cat, const char* pattern,
+                                  TargetCategory bestCat, const char* bestPattern) {
+  if (cat != bestCat) return cat < bestCat;            // lower value = stronger
+  return strlen(pattern) > strlen(bestPattern);
+}
+
 static const SSIDTarget* matchSSID(const char* ssid, size_t* matchedIndex = nullptr) {
   if (!ssid || !*ssid) return nullptr;
 
+  const SSIDTarget* best = nullptr;
   for (size_t i = 0; i < NUM_SSID_TARGETS; ++i) {
-    if (patternMatches(ssid, ssidTargets[i].pattern, ssidTargets[i].mode)) {
+    const SSIDTarget& t = ssidTargets[i];
+    if (!patternMatches(ssid, t.pattern, t.mode)) continue;
+    if (!best || strongerTarget(t.category, t.pattern, best->category, best->pattern)) {
+      best = &t;
       if (matchedIndex) *matchedIndex = i;
-      return &ssidTargets[i];
     }
   }
-  return nullptr;
+  return best;
 }
 
-static bool matchIgnoredSSID(const char* ssid) {
-  if (!ssid || !*ssid) return false;
+// Words that contain a fleet word but are not a fleet ("FIREWALL" has FIRE in
+// it). They are blanked out before the fleet check, so "HENRICOFIRE" and
+// "FIRE-12" still count while "FIREWALL" or "AMAZON FIRETV" do not. Upper case.
+const char* const ignoredSsidExceptions[] = {
+  "FIREWALL", "FIRESTONE", "FIREFOX", "FIREFLY", "FIRETV", "FIRE TV", "FIRESTICK", "FIRE STICK",
+  "FIREPLACE", "FIRESIDE", "CAMPFIRE", "BONFIRE", "SPITFIRE", "FIREBIRD", "FIREBALL", "FIREHOUSE SUBS",
+};
+
+static bool matchIgnoredSSID(const char* ssidIn) {
+  if (!ssidIn || !*ssidIn) return false;
+  char ssid[AIRWATCH_MAX_SSID_LEN + 1];
+  strncpy(ssid, ssidIn, sizeof(ssid) - 1);
+  ssid[sizeof(ssid) - 1] = '\0';
+  for (const char* x : ignoredSsidExceptions) {
+    const size_t n = strlen(x);
+    for (char* hit = strstr(ssid, x); hit; hit = strstr(hit + n, x)) memset(hit, ' ', n);
+  }
 
   for (size_t i = 0; i < NUM_IGNORED_SSID_TARGETS; ++i) {
     if (patternMatches(ssid, ignoredSsidTargets[i].pattern, ignoredSsidTargets[i].mode)) return true;
@@ -1929,13 +1959,16 @@ static bool wpsIsConsumer(const char* wps) {
 static const WPSTarget* matchWPS(const char* wps, size_t* matchedIndex = nullptr) {
   if (!wps || !*wps) return nullptr;
 
+  const WPSTarget* best = nullptr;                     // strongest, as matchSSID()
   for (size_t i = 0; i < NUM_WPS_TARGETS; ++i) {
-    if (patternMatches(wps, wpsTargets[i].pattern, wpsTargets[i].mode)) {
+    const WPSTarget& t = wpsTargets[i];
+    if (!patternMatches(wps, t.pattern, t.mode)) continue;
+    if (!best || strongerTarget(t.category, t.pattern, best->category, best->pattern)) {
+      best = &t;
       if (matchedIndex) *matchedIndex = i;
-      return &wpsTargets[i];
     }
   }
-  return nullptr;
+  return best;
 }
 
 // ============================================================
@@ -2868,13 +2901,35 @@ static void obsAppendWpsText(Observation& o, const uint8_t* src, size_t len, siz
 // Wi-Fi task: pulls the identifying details out of a beacon / probe frame's
 // information elements for the mark log - the vendor codes it carries and
 // what its WPS block says the device is.
+// Layout fingerprint (fp=): which information elements a frame carries, in
+// order, plus its supported rates and HT capability bits. Same make, model
+// and settings = same value, whatever the network is called; the Signature
+// finder counts it like any other detail. Logged only - nothing alerts on it.
+// The TIM (sent in beacons, not probe answers) and the SSID's text are left
+// out so a device's beacons and probe answers agree.
+static inline void fpMix(uint32_t& h, uint8_t b) { h = (h ^ b) * 16777619UL; }
+
 static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len) {
   size_t offset = 0;
+  uint32_t fp = 2166136261UL;
+  bool fpAny = false;
   while (offset + 2 <= len) {
     const uint8_t tagId  = ies[offset];
     const uint8_t tagLen = ies[offset + 1];
-    if (offset + 2 + tagLen > len) return;
+    if (offset + 2 + tagLen > len) break;
     const uint8_t* p = ies + offset + 2;
+
+    if (tagId != 5) {                                  // not the TIM
+      fpMix(fp, tagId);
+      fpAny = true;
+      if (tagId == 1 || tagId == 50) {                 // supported / extended rates
+        for (uint8_t i = 0; i < tagLen; ++i) fpMix(fp, p[i] & 0x7F);
+      } else if (tagId == 45 && tagLen >= 2) {         // HT capability bits
+        fpMix(fp, p[0]); fpMix(fp, p[1]);
+      } else if (tagId == 221 && tagLen >= 4) {        // vendor element: whose, and which type
+        fpMix(fp, p[0]); fpMix(fp, p[1]); fpMix(fp, p[2]); fpMix(fp, p[3]);
+      }
+    }
 
     if (tagId == 221 && tagLen >= 3) {
       const bool microsoft = (p[0] == 0x00 && p[1] == 0x50 && p[2] == 0xF2);
@@ -2912,6 +2967,7 @@ static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len) {
     }
     offset += 2 + static_cast<size_t>(tagLen);
   }
+  if (fpAny) o.fp = fp ? fp : 1;
 }
 
 static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t ssidLen,
@@ -3018,6 +3074,7 @@ static void recentNote(const Observation& o, uint32_t now) {
   }
   if (o.hasPeer) { memcpy(e->peer, o.peer, 6); e->hasPeer = true; }
   if (o.ouiCount) { memcpy(e->ouis, o.ouis, sizeof(e->ouis)); e->ouiCount = o.ouiCount; }
+  if (o.fp) e->fp = o.fp;
   if (o.kind & (OBS_BLE | OBS_BLE_PUBLIC)) {
     // keep the fullest advert seen (a device may alternate short and long ones)
     if (o.detailLen >= e->detailLen && o.detailLen > 0) {
@@ -3300,6 +3357,14 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
   }
   if (followUp) f.printf(" followup_of=%u", static_cast<unsigned>(markCount - 1));
   if (heard >= recentCap) f.print(" table_full=yes");
+  // Capture health since power-on: frames too long to read whole, queue peaks
+  // (used / size) and tracked devices pushed out of a full cache.
+  f.printf(" ie_over=%lu q_ie=%u/%u q_hdr=%u/%u q_ble=%u/%u evicted=%lu",
+           static_cast<unsigned long>(ieFramesOverCaptureLimit),
+           static_cast<unsigned>(mgmtQueueWatermarkBoot), static_cast<unsigned>(MGMT_IE_QUEUE_SIZE),
+           static_cast<unsigned>(headerQueueWatermarkBoot), static_cast<unsigned>(HEADER_QUEUE_SIZE),
+           static_cast<unsigned>(bleQueueWatermarkBoot), static_cast<unsigned>(BLE_QUEUE_SIZE),
+           static_cast<unsigned long>(cacheEvictions));
   {
     char tag[100];
     gpsTag(tag, sizeof(tag), now, 0, true);
@@ -3377,6 +3442,7 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
           f.printf("%s%02X%02X%02X", i ? "," : "", r.ouis[i * 3], r.ouis[i * 3 + 1], r.ouis[i * 3 + 2]);
         }
       }
+      if (r.fp) f.printf(" fp=%08lX", static_cast<unsigned long>(r.fp));
     }
 
     for (size_t k = 0; k < DEVICE_CACHE_SIZE; ++k) {      // did the detector already know it?
@@ -6767,6 +6833,8 @@ static void serviceCore() {
   if (mgmtDepth > mgmtQueueWatermarkInterval) mgmtQueueWatermarkInterval = mgmtDepth;
   if (hdrDepth > headerQueueWatermarkBoot)     headerQueueWatermarkBoot = hdrDepth;
   if (hdrDepth > headerQueueWatermarkInterval) headerQueueWatermarkInterval = hdrDepth;
+  const uint16_t bleDepth = static_cast<uint16_t>(uxQueueMessagesWaiting(bleQueue));
+  if (bleDepth > bleQueueWatermarkBoot) bleQueueWatermarkBoot = bleDepth;
 
   // 3. Fairly drain all three queues. The events are static so the 556-byte
   //    management event never sits on the loop task's stack.

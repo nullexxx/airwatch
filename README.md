@@ -351,10 +351,10 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 
 | Tab | Shows |
 |---|---|
-| Overview | totals: drives, marks, confirmed, missed, false alarms; firmware build and updates; crashes and power dips the board reported; dropped frames |
+| Overview | totals: drives, marks, confirmed, missed, false alarms; firmware build and updates; crashes and power dips the board reported; capture health per drive (lost frames, frames too long to read whole, how full the buffers got, devices pushed out) |
 | Marks | every mark, newest first; click one to fix a mis-tap (Police / Nothing) or add a note, and to see everything heard, with vendor names, when each device was first and last heard, and how often it turns up elsewhere (click any column to sort) |
 | Police sightings | for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, heard for a while as you drove (in the vehicle rather than a house you passed), police-type vendor, and not home or store Wi-Fi |
-| Signature finder | every logged detail (network names, names devices searched for, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add |
+| Signature finder | every logged detail (network names, names devices searched for, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add. Also a Wi-Fi fingerprint of each device's beacon layout and Bluetooth maker data, recorded for discovery only. Candidates seen on fewer than 3 drives are flagged "too early"; background samples taken during an alert are left out of the comparison |
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
 | Scorecard | every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete |

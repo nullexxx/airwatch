@@ -341,11 +341,11 @@ the receiver on TCP port 8077, or run the receiver on the board's network.
 The board also sends its record of crashes and power dips (shown on the
 Overview), and fetches the review page's quiet list.
 
-Besides marks and alerts, the board also sends **background samples**: every 5
+Besides marks and alerts, the board also sends **background samples**: every 3
 minutes while driving it silently saves a snapshot like a mark, without sound or
 a button press. These are the "normal traffic" the signature finder compares
 police sightings against, so it gets sharper with every drive. They're kept
-out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
+out of your marks lists, cleared by ERASE, and capped at 2 MB between uploads.
 
 **3. Review.** Open `http://<that machine>:8077`. The page has these tabs:
 
@@ -358,7 +358,7 @@ out of your marks lists, cleared by ERASE, and capped at 1.5 MB between uploads.
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
 | Scorecard | every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete |
-| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within 500 m of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building |
+| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within 500 m of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building. Below it, **Moves around**: devices heard at 3+ places at least 500 m apart (a vehicle, not a building), flagged when one travelled a kilometre or more of your route with you; police-type and alerting ones first. Review only |
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 

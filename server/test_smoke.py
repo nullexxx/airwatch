@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as d:
     s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
     s.ingest_all()
     assert s.summary()["marks"] == 1 and s.summary()["samples"] == 2
-    for fn in (s.marks, s.journal, s.repeat, s.fixed, s.police, s.map, s.drives, s.finder):
+    for fn in (s.marks, s.journal, s.repeat, s.fixed, s.police, s.map, s.drives, s.finder, s.moves):
         fn()
     assert s.mark(s.marks()[0]["id"])["lines"]
     assert "GRTC-MT Wifi" in s.export([7])

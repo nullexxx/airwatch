@@ -247,7 +247,7 @@ async repeat(){
     <td>${e.police_drives.join(", ")}</td><td>${e.other_drives.join(", ")||"none"}</td><td>${e.best}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Needs police sightings in at least two places, on two drives.</td></tr>'}</tbody></table></div></div>`;
 },
 async fixed(){
-  const [f,q]=await Promise.all([get("api/fixed"),get("api/quiet")]),quiet=new Set(q.map(e=>e.mac));
+  const [f,q,mv]=await Promise.all([get("api/fixed"),get("api/quiet"),get("api/moves")]),quiet=new Set(q.map(e=>e.mac));
   // quiet through another radio of the same router, listed near this spot (what the board does)
   const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
@@ -266,9 +266,21 @@ async fixed(){
       :e.watching?`<span class="msg" title="Needs the same spot on 3 different drives before it counts as stationary">watching (${e.drives.length} of 3 drives)</span>`
       :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
+   <div class="card" style="margin-top:12px"><b>Moves around</b> <label class="msg"><input type="checkbox" id="mvall"> show all (not just police-type / alerted)</label>
+   <p class="msg">The opposite of the list above: devices heard at 3 or more places at least 500 m apart, so a vehicle, not a building.
+   <b>With you</b> = on one drive it was heard over a kilometre or more of your route, i.e. it travelled the same way you did for a while.
+   Police-type vendors and anything that alerted come first. Phones with changing addresses are left out. Review only: nothing changes on the board.</p>
+   <div class="scroll"><table><thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Places</th><th class="s">Drives</th><th class="s">With you</th><th class="s">Last heard</th><th></th></tr></thead>
+   <tbody id="mvb"></tbody></table></div></div>
    <div class="card" style="margin-top:12px"><b>Quiet list</b> <span class="msg">(${q.length} of 64; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>
    <table><tbody id="fxq">${q.map(e=>`<tr><td class="mono">${esc(e.mac)}</td><td>${esc(e.note)}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td><button class="b" data-rm="${esc(e.mac)}" ${qb}>remove</button></td></tr>`).join("")||'<tr><td class="msg">Empty.</td></tr>'}</tbody></table></div>`;
+  const drawMv=()=>{const all=$("#mvall").checked,rows=mv.filter(e=>all||e.alerted||e.hint);
+   $("#mvb").innerHTML=rows.map(e=>`<tr><td>${e.alerted?tier(e.alerted):""} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.radio)} ${esc(e.mac)}</div></td>
+    <td class="${e.hint?"hint":""}">${esc(e.vendor)}</td><td>${e.places}</td><td>${e.drives.length} <span class="msg">(${e.drives.slice(-6).join(", ")})</span></td>
+    <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`drive ${w.drive}: ${w.km} km`).join("<br>"):'<span class="msg">no</span>'}</td>
+    <td data-v="${esc(e.last||"")}">${when(e.last)}</td><td>${mapLink(e.lat,e.lon)}</td></tr>`).join("")||'<tr><td colspan="7" class="msg">Nothing yet.</td></tr>'};
+  $("#mvall").onchange=drawMv;drawMv();
   $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm]");if(!b)return;b.disabled=true;
    try{await post("api/quiet",b.dataset.add?{add:JSON.parse(b.dataset.add)}:{remove:b.dataset.rm});await LOADERS.fixed()}
    catch(err){b.disabled=false;alert("Could not change the quiet list: "+err.message)}};

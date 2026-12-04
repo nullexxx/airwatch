@@ -515,6 +515,59 @@ class Store:
         out.sort(key=lambda e: (not e["stationary"], not e["watching"], -len(e["drives"])))
         return out
 
+    def moves(self, place_m=500, min_places=3, with_you_m=1000):
+        """Devices heard in several separate places: a vehicle, not a building.
+        place_m apart counts as another place; min_places needed to be listed.
+        'with you' = on one drive it was heard at places with_you_m or more apart
+        (it travelled the same way you did, for a while). Randomised addresses
+        (phones) are left out unless they alerted. Review only: changes nothing."""
+        with self.db() as c:
+            pts = {}    # mac -> [(drive, time, lat, lon)]
+            for r in c.execute("SELECT drive, time, mac, lat, lon, from_lat, from_lon, to_lat, to_lon FROM alerts"):
+                for la, lo in ((r["lat"], r["lon"]), (r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])):
+                    if la is not None:
+                        pts.setdefault(r["mac"], []).append((r["drive"], r["time"], la, lo))
+            for r in c.execute("SELECT m.drive, m.time, l.mac, COALESCE(l.at_lat, m.lat) AS lat, "
+                               "COALESCE(l.at_lon, m.lon) AS lon FROM lines l JOIN marks m ON m.id = l.mark_id "
+                               "WHERE l.kind IN ('WIFI','BLE','ALERT','EARLIER') AND COALESCE(l.at_lat, m.lat) IS NOT NULL"):
+                pts.setdefault(r["mac"], []).append((r["drive"], r["time"], r["lat"], r["lon"]))
+            alerted = {r["mac"]: r["tier"] for r in c.execute(
+                "SELECT mac, MAX(tier) AS tier FROM alerts WHERE tier IN ('HIGH','LOW','ECHO') GROUP BY mac")}
+            info = {}
+            for r in c.execute("SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, MAX(name) AS name, MAX(kind) AS kind "
+                               "FROM lines GROUP BY mac"):
+                info[r["mac"]] = dict(r)
+        out = []
+        for mac, p in pts.items():
+            vendor = self.vendor(mac)
+            if vendor == "(random)" and mac not in alerted:
+                continue
+            places = []
+            for d, t, la, lo in p:
+                if all(dist_m(la, lo, q[0], q[1]) > place_m for q in places):
+                    places.append((la, lo))
+            if len(places) < min_places:
+                continue
+            by_drive = {}
+            for d, t, la, lo in p:
+                by_drive.setdefault(d, []).append((la, lo, t))
+            with_you = []
+            for d, q in by_drive.items():
+                span = max((dist_m(a[0], a[1], b[0], b[1]) for a in q for b in q), default=0)
+                if span >= with_you_m:
+                    with_you.append({"drive": d, "km": round(span / 1000, 1)})
+            i = info.get(mac, {})
+            hint = any(h in vendor.upper() for h in POLICE_HINTS)
+            times = sorted(t for _, t, _, _ in p if t)
+            out.append({"mac": mac, "vendor": vendor, "label": i.get("label"), "ssid": i.get("ssid") or i.get("name"),
+                        "radio": "BLE" if i.get("kind") == "BLE" else "WIFI", "places": len(places),
+                        "drives": sorted(by_drive), "with_you": sorted(with_you, key=lambda x: -x["km"]),
+                        "alerted": alerted.get(mac), "hint": hint, "first": times[0] if times else None,
+                        "last": times[-1] if times else None,
+                        "lat": places[0][0], "lon": places[0][1]})
+        out.sort(key=lambda e: (not (e["alerted"] or e["hint"]), not e["with_you"], -e["places"]))
+        return out[:300]
+
     def police(self):
         """For each police sighting: what was heard there that is rarely heard anywhere else."""
         with self.db() as c:

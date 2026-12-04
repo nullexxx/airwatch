@@ -83,7 +83,7 @@
  *   Wi-Fi lines also list up to 6 network names the device searched for
  *   (probes="a|b"): a cruiser's laptop or radio looking for its agency's
  *   networks is a strong clue even when its router is off.
- *   BACKGROUND SAMPLES: every 5 min while driving, a silent snapshot (same
+ *   BACKGROUND SAMPLES: every 3 min while driving, a silent snapshot (same
  *   lines, header #SAMPLE) goes to /samples.log for the log server's
  *   signature finder to compare police sightings against.
  *   Phone-type Bluetooth (random-address Apple / Microsoft / Samsung /
@@ -414,7 +414,7 @@ constexpr uint32_t BLE_STALL_RESTART_MS       = 120000;
 constexpr size_t MGMT_IE_QUEUE_SIZE           = 10;
 constexpr size_t HEADER_QUEUE_SIZE            = 64;
 constexpr size_t BLE_QUEUE_SIZE               = 24;
-constexpr size_t RAW_IE_MAX                   = 512;
+constexpr size_t RAW_IE_MAX                   = 1024;   // was 512: drives showed 2-21 longer frames cut off each
 // Preserve up to four trailer bytes so application-side parsing can decide
 // whether the ESP-IDF delivery included an FCS instead of discarding it early.
 constexpr size_t RAW_IE_CAPTURE_MAX           = RAW_IE_MAX + 4;
@@ -451,9 +451,9 @@ constexpr size_t   RECENT_PROBES              = 6;       // network names a devi
 // snapshot like a mark (no sound, no button) goes to its own file. They are
 // the "normal traffic" baseline the log server's signature finder compares
 // police sightings against.
-constexpr uint32_t SAMPLE_INTERVAL_MS         = 5UL * 60UL * 1000UL;
+constexpr uint32_t SAMPLE_INTERVAL_MS         = 3UL * 60UL * 1000UL;   // more baseline for the finder
 constexpr float    SAMPLE_MIN_MPH             = 10.0f;   // with a GPS fix: only while moving
-constexpr size_t   SAMPLES_FILE_MAX           = 1536UL * 1024UL;   // stop adding past this until uploaded
+constexpr size_t   SAMPLES_FILE_MAX           = 2048UL * 1024UL;   // stop adding past this until uploaded
 constexpr uint32_t MARK_DEBOUNCE_MS           = 40;
 constexpr uint32_t MARK_LONG_PRESS_MS         = 800;     // held this long = "nothing is there"
 constexpr uint32_t MARK_LOCKOUT_MS            = 1000;
@@ -964,7 +964,9 @@ struct MgmtIeEvent {
   uint16_t    ieLen;
   uint8_t     ieData[RAW_IE_CAPTURE_MAX];
 };
-static_assert(sizeof(MgmtIeEvent) <= 560, "MgmtIeEvent exceeds safe boundary limit");
+// Copied into the queue (MGMT_IE_QUEUE_SIZE slots, ~10.7 KB at 1024 bytes of
+// elements) from a static buffer in the Wi-Fi callback - never the stack.
+static_assert(sizeof(MgmtIeEvent) <= 1100, "MgmtIeEvent exceeds safe boundary limit");
 
 struct BleEvent {
   uint8_t     mac[6];      // most-significant byte first, like a Wi-Fi MAC

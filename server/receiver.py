@@ -56,7 +56,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STORE = None
 UPLOAD_LOCK = threading.Lock()   # one upload at a time: file names and all-*.log appends
 MAX_BYTES = 16 * 1024 * 1024
-KINDS = {"marks", "alerts", "samples", "resets"}
+KINDS = {"marks", "alerts", "samples", "resets", "arrival"}
 FIRMWARE = os.path.join(DATA, "firmware")
 QUIET = os.path.join(DATA, "quiet_routers.txt")
 QUIET_LOCK = threading.Lock()
@@ -106,6 +106,30 @@ def eastern_times(text):
         except ValueError:
             return m.group(0)
     return re.sub(r"time=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", conv, text)
+
+
+def arrivals_read():
+    """The board's timing report for each arrival home (newest first): how long it
+    took to start joining, to join, and to upload, so a slow sync shows its stage."""
+    out = []
+    for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
+        for fn in sorted(os.listdir(os.path.join(DATA, day)), reverse=True):
+            if not fn.endswith("_arrival.log"):
+                continue
+            with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
+                for line in f.read().splitlines():
+                    d = dict(re.findall(r"(\w+)=(\S+)", line))
+                    if "join" not in d:
+                        continue
+                    num = lambda k: int(d[k]) if d.get(k, "").lstrip("-").isdigit() else None
+                    out.append({"at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
+                                "wait_ms": num("heard_to_join_start"), "join_ms": num("join"),
+                                "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
+                                "upload_ms": num("upload"), "bytes": num("bytes"),
+                                "update_ms": num("last_update"), "update_bytes": num("last_update_bytes")})
+            if len(out) >= 15:
+                return out
+    return out
 
 
 def resets_read():
@@ -411,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
             "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
-            "api/resets": resets_read, "api/scorecard": STORE.scorecard,
+            "api/resets": resets_read, "api/scorecard": STORE.scorecard, "api/arrivals": arrivals_read,
         }
         if rel in ("", "index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:
@@ -468,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def index(self):
         rows = []
-        for top in ("all-marks.log", "all-alerts.log", "all-samples.log", "all-resets.log"):
+        for top in ("all-marks.log", "all-alerts.log", "all-samples.log", "all-resets.log", "all-arrival.log"):
             p = os.path.join(DATA, top)
             if os.path.isfile(p):
                 rows.append(("", top, os.path.getsize(p)))

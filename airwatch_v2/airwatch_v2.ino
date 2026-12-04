@@ -1356,6 +1356,16 @@ volatile uint8_t  homeBestChannel  = 0;
 volatile int8_t   homeBestRssi     = -127;
 volatile uint32_t homeBestAt       = 0;
 bool     maintFastJoin             = false; // this join went straight to homeBestBssid
+// Arrival timing (sent to the receiver as kind=arrival): where the time goes.
+uint32_t arrivalHeardAt            = 0;     // home Wi-Fi first heard in this streak
+uint32_t arrivalStartAt            = 0;     // joining started
+uint32_t arrivalJoinMs             = 0;     // joining took
+bool     arrivalWasFast            = false; // joined via the direct (fast) path
+uint32_t uploadBytesSent           = 0;
+RTC_NOINIT_ATTR uint32_t lastUpdateMagic;   // the previous arrival's update download (it reboots)
+RTC_NOINIT_ATTR uint32_t lastUpdateMs;
+RTC_NOINIT_ATTR uint32_t lastUpdateBytes;
+constexpr uint32_t LAST_UPDATE_MAGIC = 0x0DA7E5EDUL;
 bool     maintActive               = false; // web mode: home Wi-Fi joined/joining, or road network up
 bool     maintRoad                 = false; // web mode is the road network (own access point)
 bool     maintConnected            = false;
@@ -5991,6 +6001,8 @@ static void maintEnter(uint32_t now, const char* why) {
   maintRoad          = false;
   maintConnected     = false;
   maintStartedAt     = now;
+  arrivalStartAt     = now;
+  arrivalWasFast     = maintFastJoin;
   maintLastRequestAt = now;
   lastRenderedState  = DisplaySnapshot{};
 }
@@ -6110,6 +6122,7 @@ static bool uploadFile(const char* path, const char* kind) {
     Console.printf("[UPLOAD] %s: receiver did not confirm a matching copy (HTTP %d, reply \"%s\") "
                    "- kept on the board\n", kind, code, reply.substring(0, 60).c_str());
   }
+  if (ok) uploadBytesSent += size;
   return ok;
 }
 
@@ -6187,6 +6200,34 @@ static void fetchQuietList() {
   Console.println(F("[QUIET] review page quiet list updated"));
 }
 
+// One line about this arrival, so slow syncs can be traced to a stage:
+// heard -> started joining -> joined -> uploads done, and the previous
+// arrival's update download (the board restarts after one, so it comes now).
+static void sendArrivalReport(uint32_t uploadMs) {
+  File f = LittleFS.open("/arrival.txt", FILE_WRITE);
+  if (!f) return;
+  char when[24] = "";
+  if (clockValid()) isoTime(when, sizeof(when), time(nullptr));
+  f.printf("drive=%lu%s%s heard_to_join_start=%lu join=%lu fast=%d rssi=%d ch=%d upload=%lu bytes=%lu",
+           static_cast<unsigned long>(bootCount), when[0] ? " time=" : "", when,
+           static_cast<unsigned long>(arrivalHeardAt && arrivalStartAt >= arrivalHeardAt
+                                      ? arrivalStartAt - arrivalHeardAt : 0),
+           static_cast<unsigned long>(arrivalJoinMs), arrivalWasFast ? 1 : 0,
+           static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
+           static_cast<unsigned long>(uploadMs), static_cast<unsigned long>(uploadBytesSent));
+  if (lastUpdateMagic == LAST_UPDATE_MAGIC)
+    f.printf(" last_update=%lu last_update_bytes=%lu", static_cast<unsigned long>(lastUpdateMs),
+             static_cast<unsigned long>(lastUpdateBytes));
+  f.print("\n");
+  f.close();
+  lastUpdateMagic = 0;
+  Console.printf("[HOME] arrival: joined in %.1f s (%s), uploaded %lu KB in %.1f s\n", arrivalJoinMs / 1000.0f,
+                 arrivalWasFast ? "direct" : "full scan", static_cast<unsigned long>(uploadBytesSent / 1024),
+                 uploadMs / 1000.0f);
+  uploadFile("/arrival.txt", "arrival");   // best effort: an older receiver just refuses it
+  LittleFS.remove("/arrival.txt");
+}
+
 #if AUTO_UPDATE
 // Asks <server>/firmware for the newest build. 204 = this one is current.
 // 200 = a different build: it streams straight into the spare app slot,
@@ -6231,6 +6272,7 @@ static void checkForUpdate(uint32_t now) {
   refreshDisplay(true);
   uploadPause();
   Update.onProgress([](size_t, size_t) { feedLoopWatchdog(); });
+  const uint32_t dlStart = millis();
   bool ok = Update.begin(static_cast<size_t>(len), U_FLASH);
   if (ok) {
     Update.setMD5(md5.c_str());
@@ -6246,7 +6288,10 @@ static void checkForUpdate(uint32_t now) {
     return;
   }
   markUpdatePending();
-  Console.printf("[UPDATE] %s installed, rebooting\n", build.c_str());
+  lastUpdateMs    = millis() - dlStart;
+  lastUpdateBytes = static_cast<uint32_t>(len);
+  lastUpdateMagic = LAST_UPDATE_MAGIC;
+  Console.printf("[UPDATE] %s installed in %.1f s, rebooting\n", build.c_str(), lastUpdateMs / 1000.0f);
   showNotice("UPDATED", build.c_str(), millis());
   refreshDisplay(true);
   webActiveMagic = 0;
@@ -6281,6 +6326,8 @@ static void maintTick(uint32_t now) {
     if (!maintConnected) {
       if (up) {
         maintConnected     = true;
+        arrivalJoinMs      = now - arrivalStartAt;
+        arrivalWasFast     = maintFastJoin;       // still set = the direct join worked
         maintRetryMagic    = 0;                   // joined: no more back-off
         maintRetryCount    = 0;
         maintLastRequestAt = now;
@@ -6296,11 +6343,19 @@ static void maintTick(uint32_t now) {
                           "(same network, no client isolation / IoT firewall)"));
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
+        // Parked at home: Bluetooth scanning shares the radio with Wi-Fi and
+        // slows every transfer, so it pauses until uploads and updates are done.
+        uploadPause();
+        const uint32_t upStart = millis();
+        uploadBytesSent = 0;
         uploadOnArrival(now);
+        const uint32_t upMs = millis() - upStart;
         fetchQuietList();
+        sendArrivalReport(upMs);
 #if AUTO_UPDATE
         checkForUpdate(millis());
 #endif
+        uploadResume();
         maintLastRequestAt = millis();
 #endif
       } else if (maintFastJoin && (now - maintStartedAt) >= MAINT_FAST_JOIN_MS) {
@@ -6392,6 +6447,7 @@ static void homeTick(uint32_t now) {
   const bool holdForAlert = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stopped &&
                             (now - streakStart) < HOME_STEADY_MS;   // not forever: a neighbour's gear
   if (streak && (now - streakStart) >= HOME_SETTLE_MS && !holdForAlert && !homeDriving(now)) {
+    arrivalHeardAt = streakStart;
     maintEnter(now, "home Wi-Fi in view");
   }
 }

@@ -119,6 +119,13 @@ with tempfile.TemporaryDirectory() as d:
     assert get("/quiet")[1] == b"D4:13:F8:00:00:01@40.10000,-75.10000;\n"
     assert get("/quiet", token="nope")[0] == 403
 
+    # arrival timing report, shown on the Overview
+    req = urllib.request.Request(base + "/upload?kind=arrival&drive=9", data=b"drive=9 heard_to_join_start=3100 join=2400 fast=1 rssi=-61 ch=6 upload=8200 bytes=812000 last_update=21000 last_update_bytes=1540000\n",
+                                 method="POST", headers={"X-AirWatch-Token": "t0ken"})
+    assert urllib.request.urlopen(req).read().startswith(b"OK ")
+    a0 = json.loads(get("/api/arrivals")[1])[0]
+    assert a0["join_ms"] == 2400 and a0["fast"] and a0["upload_ms"] == 8200 and a0["update_ms"] == 21000
+
     # crash log upload, shown on the Overview
     req = urllib.request.Request(base + "/upload?kind=resets&drive=9", data=b"drive=9 time=2026-11-29T10:00:00Z POWER DIPPED (brownout)\n",
                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})

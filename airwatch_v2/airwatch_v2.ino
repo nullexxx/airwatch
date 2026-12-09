@@ -1365,6 +1365,8 @@ bool     maintFastJoin             = false; // this join went straight to homeBe
 uint32_t arrivalHeardAt            = 0;     // home Wi-Fi first heard in this streak
 uint32_t arrivalStartAt            = 0;     // joining started
 uint32_t arrivalJoinMs             = 0;     // joining took
+uint32_t arrivalAssocMs            = 0;     // ...of which: until associated with the access point
+volatile uint32_t maintAssocAt     = 0;     // millis() when the access point accepted us (0 = not yet)
 bool     arrivalWasFast            = false; // joined via the direct (fast) path
 uint32_t uploadBytesSent           = 0;
 RTC_NOINIT_ATTR uint32_t lastUpdateMagic;   // the previous arrival's update download (it reboots)
@@ -5844,7 +5846,11 @@ static void maintRegisterEvents() {
         __atomic_fetch_or(&webEvtFlags, 2U, __ATOMIC_RELAXED); break;
       case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
         __atomic_fetch_or(&webEvtFlags, 4U, __ATOMIC_RELAXED); break;
+      case ARDUINO_EVENT_WIFI_STA_CONNECTED:            // associated; the address comes next
+        maintAssocAt = millis();
+        break;
       case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+        maintAssocAt = 0;
         webEvtReason = info.wifi_sta_disconnected.reason;
         __atomic_fetch_or(&webEvtFlags, 8U, __ATOMIC_RELAXED); break;
       default: break;
@@ -5990,6 +5996,29 @@ static void maintEnter(uint32_t now, const char* why) {
   maintRegisterEvents();
   // Straight to the strongest access point just heard: no all-channel scan.
   // Falls back to a full scan after MAINT_FAST_JOIN_MS (maintTick).
+  maintAssocAt = 0;
+#ifdef HOME_STATIC_IP
+  // A fixed address (reserved for the board in the router) skips asking for
+  // one - usually the slowest part of joining.
+  {
+    IPAddress ip, gw, mask(255, 255, 255, 0), dns;
+    ip.fromString(HOME_STATIC_IP);
+#ifdef HOME_GATEWAY
+    gw.fromString(HOME_GATEWAY);
+#else
+    gw = IPAddress(ip[0], ip[1], ip[2], 1);
+#endif
+#ifdef HOME_SUBNET
+    mask.fromString(HOME_SUBNET);
+#endif
+#ifdef HOME_DNS
+    dns.fromString(HOME_DNS);
+#else
+    dns = gw;
+#endif
+    if (!WiFi.config(ip, gw, mask, dns)) Console.println(F("[HOME] HOME_STATIC_IP not accepted - asking the router instead"));
+  }
+#endif
   uint8_t bssid[6];
   memcpy(bssid, const_cast<const uint8_t*>(homeBestBssid), 6);
   const uint8_t ch = homeBestChannel;
@@ -6007,6 +6036,7 @@ static void maintEnter(uint32_t now, const char* why) {
   maintConnected     = false;
   maintStartedAt     = now;
   arrivalStartAt     = now;
+  arrivalAssocMs     = 0;
   arrivalWasFast     = maintFastJoin;
   maintLastRequestAt = now;
   lastRenderedState  = DisplaySnapshot{};
@@ -6295,11 +6325,12 @@ static void sendArrivalReport(uint32_t uploadMs) {
   if (!f) return;
   char when[24] = "";
   if (clockValid()) isoTime(when, sizeof(when), time(nullptr));
-  f.printf("drive=%lu%s%s heard_to_join_start=%lu join=%lu fast=%d rssi=%d ch=%d upload=%lu bytes=%lu",
+  f.printf("drive=%lu%s%s heard_to_join_start=%lu join=%lu assoc=%lu fast=%d rssi=%d ch=%d upload=%lu bytes=%lu",
            static_cast<unsigned long>(bootCount), when[0] ? " time=" : "", when,
            static_cast<unsigned long>(arrivalHeardAt && arrivalStartAt >= arrivalHeardAt
                                       ? arrivalStartAt - arrivalHeardAt : 0),
-           static_cast<unsigned long>(arrivalJoinMs), arrivalWasFast ? 1 : 0,
+           static_cast<unsigned long>(arrivalJoinMs), static_cast<unsigned long>(arrivalAssocMs),
+           arrivalWasFast ? 1 : 0,
            static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
            static_cast<unsigned long>(uploadMs), static_cast<unsigned long>(uploadBytesSent));
   if (lastUpdateMagic == LAST_UPDATE_MAGIC)
@@ -6414,6 +6445,10 @@ static void maintTick(uint32_t now) {
       if (up) {
         maintConnected     = true;
         arrivalJoinMs      = now - arrivalStartAt;
+        {
+          const uint32_t at = maintAssocAt;
+          arrivalAssocMs = (at && at >= arrivalStartAt) ? at - arrivalStartAt : 0;
+        }
         arrivalWasFast     = maintFastJoin;       // still set = the direct join worked
         maintRetryMagic    = 0;                   // joined: no more back-off
         maintRetryCount    = 0;
@@ -6452,8 +6487,11 @@ static void maintTick(uint32_t now) {
         uploadResume();
         maintLastRequestAt = millis();
 #endif
-      } else if (maintFastJoin && (now - maintStartedAt) >= MAINT_FAST_JOIN_MS) {
-        maintFastJoin = false;                    // that AP did not take us: scan every channel
+      } else if (maintFastJoin && maintAssocAt == 0 && (now - maintStartedAt) >= MAINT_FAST_JOIN_MS) {
+        // Not even associated: that AP did not take us, scan every channel.
+        // (Associated and only waiting for an address is left alone: giving
+        // up then threw away a join that was about to finish.)
+        maintFastJoin = false;
         Console.println(F("[HOME] fast join did not connect: scanning all channels"));
         WiFi.disconnect(false, false);
         WiFi.begin(HOME_WIFI_SSID, HOME_WIFI_PASSWORD);

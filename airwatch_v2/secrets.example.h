@@ -35,6 +35,14 @@
 // token as its AIRWATCH_TOKEN. Delete these lines to turn it off.
 // #define UPLOAD_URL       "http://192.168.1.50:8077/upload"
 // #define UPLOAD_TOKEN     "a long random string"
+// Optional: a fixed address on the home network, so joining skips asking the
+// router for one (often the slowest part: several seconds). Reserve this
+// address for the board in your router first (UniFi: Client Devices > the
+// board > Settings > Fixed IP Address) so nothing else gets it. Gateway
+// defaults to x.x.x.1, mask to 255.255.255.0, DNS to the gateway.
+// #define HOME_STATIC_IP   "192.168.20.50"
+// #define HOME_GATEWAY     "192.168.20.1"
+
 // With the airwatch-builder container running too, the board also installs
 // the newest firmware from the same server on arrival. To stop that (e.g.
 // while testing your own builds), uncomment:

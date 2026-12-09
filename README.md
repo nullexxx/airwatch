@@ -314,6 +314,12 @@ home Wi-Fi.
   supports it; it unpacks them and confirms the original size and checksum.
   During the transfer Bluetooth scanning pauses, and with a weak home signal
   the board raises its transmit power a little.
+- Joining: the board goes straight to the access point it just heard, and only
+  scans every channel if that access point hasn't accepted it within 6 s. Most
+  of the remaining join time is usually getting an IP address from the router;
+  `HOME_STATIC_IP` in `secrets.h` (with a matching reservation in the router)
+  skips that. The Overview's **Arrivals home** table splits each join into
+  "connect" and "address" so you can see which part is slow.
 - **You don't have to wait in the driveway.** If you turn the car off
   mid-upload, the logs stay on the board and go first next time. An update cut
   off halfway is discarded and the old firmware keeps running.

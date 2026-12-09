@@ -124,6 +124,7 @@ def arrivals_read():
                     num = lambda k: int(d[k]) if d.get(k, "").lstrip("-").isdigit() else None
                     out.append({"at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
                                 "wait_ms": num("heard_to_join_start"), "join_ms": num("join"),
+                                "assoc_ms": num("assoc"),
                                 "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
                                 "upload_ms": num("upload"), "bytes": num("bytes"),
                                 "update_ms": num("last_update"), "update_bytes": num("last_update_bytes")})

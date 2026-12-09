@@ -126,10 +126,10 @@ async overview(){
      ${b?` Builder: ${esc(b.result)} at ${esc(when(b.at))}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
    <div class="card"><b>Arrivals home</b><p class="msg">How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
    to join (it waits 3 s, longer while a POLICE alert is on or you're still moving). <b>Joined</b> = joining took (direct = straight to the strongest
-   access point; scan = it had to search every channel). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download.</p>
+   access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download.</p>
    ${ar.length?`<div class="scroll"><table><thead><tr><th>When</th><th>Drive</th><th>Waited</th><th>Joined</th><th>Signal</th><th>Upload</th><th>Update</th></tr></thead><tbody>
    ${ar.map(a=>`<tr><td class="msg">${esc(a.at)}</td><td>${a.drive??""}</td><td>${sec(a.wait_ms)}</td>
-    <td>${sec(a.join_ms)} <span class="msg">${a.fast?"direct":"scan"}</span></td><td>${a.rssi??""} dBm <span class="msg">ch ${a.ch??""}</span></td>
+    <td>${sec(a.join_ms)} <span class="msg">${a.fast?"direct":"scan"}${a.assoc_ms?` · connect ${sec(a.assoc_ms)} + address ${sec(a.join_ms-a.assoc_ms)}`:""}</span></td><td>${a.rssi??""} dBm <span class="msg">ch ${a.ch??""}</span></td>
     <td>${sec(a.upload_ms)} <span class="msg">${a.bytes!=null?Math.round(a.bytes/1024)+" KB":""}</span></td>
     <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">None yet. (Reported from this firmware version on.)</p>'}</div>

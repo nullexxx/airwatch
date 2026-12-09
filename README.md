@@ -310,6 +310,13 @@ home Wi-Fi.
 - If the receiver is down or the transfer breaks, the logs stay on the board and
   are sent first on the next arrival.
 - The screen shows `UPLOADED`, or `UPLOAD FAIL` with two long beeps.
+- Logs are sent compressed (about a third of their size) when the receiver
+  supports it; it unpacks them and confirms the original size and checksum.
+  During the transfer Bluetooth scanning pauses, and with a weak home signal
+  the board raises its transmit power a little.
+- **You don't have to wait in the driveway.** If you turn the car off
+  mid-upload, the logs stay on the board and go first next time. An update cut
+  off halfway is discarded and the old firmware keeps running.
 
 **1. Start the receiver** on any always-on machine (Docker host, LXC, NAS, Pi).
 GitHub builds it as `ghcr.io/nullexxx/airwatch-receiver:latest`, for both PCs

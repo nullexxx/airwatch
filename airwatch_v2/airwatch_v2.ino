@@ -301,6 +301,7 @@
 #if HOME_SYNC && ENABLE_MARK_LOG && defined(UPLOAD_URL)
   #define AUTO_UPLOAD 1
   #include <HTTPClient.h>
+  #include <miniz.h>            // the chip's ROM deflate (tdefl): compresses uploads, no code space
   #ifndef UPLOAD_TOKEN
     #define UPLOAD_TOKEN ""
   #endif
@@ -514,6 +515,8 @@ constexpr char     DEVICE_HOSTNAME[]          = "airwatch";
 // car USB supply sag far enough to reset the board (brownout). Home: enough
 // to reach the house from the driveway. Road: the phone is next to it.
 #define WEB_TX_POWER_HOME  WIFI_POWER_13dBm
+#define WEB_TX_POWER_HOME_WEAK WIFI_POWER_17dBm   // only when home is weaker than HOME_WEAK_RSSI
+constexpr int HOME_WEAK_RSSI = -67;
 #define WEB_TX_POWER_ROAD  WIFI_POWER_7dBm
 #define RESET_LOG_PATH     "/resets.log"
 constexpr size_t   RESET_LOG_MAX              = 8 * 1024;
@@ -6088,33 +6091,110 @@ static bool fileCrc(const char* path, size_t& size, uint32_t& crc) {
 }
 
 // Sends one file; true only when the receiver confirmed an identical copy.
+// Compression (zlib format, the chip's ROM deflate) when the receiver says it
+// understands it (GET /healthz answers "ok zlib"). Logs are text and shrink
+// to a fraction, which is most of the upload time on a driveway link. The
+// receiver unpacks and confirms the ORIGINAL size and CRC, so nothing is
+// deleted on the board unless the exact log arrived.
+static String serverUrl(const char* path);
+static bool uploadCompress = false;
+constexpr size_t COMPRESS_MIN_BYTES = 2048;
+
+static void uploadProbeCompression() {
+  uploadCompress = false;
+  if (!psramFound()) return;                  // the compressor needs ~170 KB
+  HTTPClient http;
+  http.setTimeout(5000);
+  if (!http.begin(serverUrl("/healthz"))) return;
+  const int code = http.GET();
+  uploadCompress = (code == 200) && http.getString().indexOf("zlib") >= 0;
+  http.end();
+}
+
+// The whole file, deflated into a PSRAM buffer; nullptr on any trouble (the
+// caller then sends it plain).
+static uint8_t* deflateFile(const char* path, size_t size, size_t& outLen) {
+  tdefl_compressor* c = static_cast<tdefl_compressor*>(ps_malloc(sizeof(tdefl_compressor)));
+  size_t cap = size / 3 + 65536;
+  uint8_t* out = static_cast<uint8_t*>(ps_malloc(cap));
+  File f = LittleFS.open(path, FILE_READ);
+  bool good = c && out && f &&
+              tdefl_init(c, nullptr, nullptr, TDEFL_WRITE_ZLIB_HEADER | 64) == TDEFL_STATUS_OKAY;
+  static uint8_t in[4096];
+  outLen = 0;
+  size_t readTotal = 0;
+  while (good) {
+    size_t n = f.read(in, sizeof(in));
+    readTotal += n;
+    const bool last = (n == 0) || readTotal >= size;
+    const uint8_t* p = in;
+    size_t left = n;
+    uint32_t spins = 0;
+    for (;;) {
+      if (cap - outLen < 32768) {                // room for a whole output block
+        uint8_t* bigger = static_cast<uint8_t*>(ps_realloc(out, cap * 2));
+        if (!bigger) { good = false; break; }
+        out = bigger;
+        cap *= 2;
+      }
+      size_t inBytes = left, outBytes = cap - outLen;
+      const tdefl_status st = tdefl_compress(c, p, &inBytes, out + outLen, &outBytes,
+                                             last ? TDEFL_FINISH : TDEFL_NO_FLUSH);
+      p += inBytes;
+      left -= inBytes;
+      outLen += outBytes;
+      if (st == TDEFL_STATUS_DONE) break;
+      if (st != TDEFL_STATUS_OKAY) { good = false; break; }
+      if (left == 0 && !last) break;             // need more input
+      if (++spins > 100000) { good = false; break; }   // never: the compressor stopped making progress
+    }
+    feedLoopWatchdog();
+    if (!good || last) break;
+  }
+  if (f) f.close();
+  free(c);
+  if (!good || readTotal != size) { free(out); return nullptr; }
+  return out;
+}
+
+// Sends one file; true only when the receiver confirmed an identical copy.
 static bool uploadFile(const char* path, const char* kind) {
   size_t size = 0;
   uint32_t crc = 0;
   if (!fileCrc(path, size, crc)) return false;
   if (size == 0) return true;                       // nothing to keep
 
-  File f = LittleFS.open(path, FILE_READ);
-  if (!f) return false;
+  size_t zLen = 0;
+  uint8_t* z = (uploadCompress && size >= COMPRESS_MIN_BYTES) ? deflateFile(path, size, zLen) : nullptr;
+  File f;
+  if (!z) {
+    f = LittleFS.open(path, FILE_READ);
+    if (!f) return false;
+  }
   char url[200];
   snprintf(url, sizeof(url), "%s?kind=%s&drive=%lu&mac=%s", UPLOAD_URL, kind,
            static_cast<unsigned long>(bootCount), WiFi.macAddress().c_str());
   HTTPClient http;
   http.setTimeout(20000);
-  if (!http.begin(url)) { f.close(); return false; }
+  if (!http.begin(url)) { if (f) f.close(); free(z); return false; }
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
   http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
-  const int code = http.sendRequest("POST", &f, size);
+  if (z) http.addHeader("X-AirWatch-Encoding", "zlib");
+  const int code = z ? http.sendRequest("POST", z, zLen) : http.sendRequest("POST", &f, size);
   const String reply = (code > 0) ? http.getString() : String();
   http.end();
-  f.close();
+  if (f) f.close();
+  free(z);
 
   unsigned long gotBytes = 0, gotCrc = 0;
   const bool ok = (code == 200) &&
                   sscanf(reply.c_str(), "OK %lu %lx", &gotBytes, &gotCrc) == 2 &&
                   gotBytes == size && static_cast<uint32_t>(gotCrc) == crc;
   if (ok) {
-    Console.printf("[UPLOAD] %s: %u bytes confirmed\n", kind, static_cast<unsigned>(size));
+    if (z) Console.printf("[UPLOAD] %s: %u bytes confirmed (sent %u compressed, %u%%)\n", kind,
+                          static_cast<unsigned>(size), static_cast<unsigned>(zLen),
+                          static_cast<unsigned>(zLen * 100 / size));
+    else   Console.printf("[UPLOAD] %s: %u bytes confirmed\n", kind, static_cast<unsigned>(size));
   } else if (code < 0) {
     // Never reached the receiver: wrong address, receiver not running, or a
     // firewall between networks (e.g. an IoT VLAN that may not reach the LAN).
@@ -6123,8 +6203,12 @@ static bool uploadFile(const char* path, const char* kind) {
   } else {
     Console.printf("[UPLOAD] %s: receiver did not confirm a matching copy (HTTP %d, reply \"%s\") "
                    "- kept on the board\n", kind, code, reply.substring(0, 60).c_str());
+    if (z) {                                         // compressed went wrong: this time, plain
+      uploadCompress = false;
+      return uploadFile(path, kind);
+    }
   }
-  if (ok) uploadBytesSent += size;
+  if (ok) uploadBytesSent += z ? zLen : size;
   return ok;
 }
 
@@ -6143,7 +6227,8 @@ static bool uploadLog(const char* livePath, const char* pendingPath, const char*
 static void uploadOnArrival(uint32_t now) {
   if (!markLogReady) return;
   audioStop();
-  Console.printf("[UPLOAD] sending logs to %s\n", UPLOAD_URL);
+  uploadProbeCompression();
+  Console.printf("[UPLOAD] sending logs to %s%s\n", UPLOAD_URL, uploadCompress ? " (compressed)" : "");
   showNotice("UPLOADING", "marks, alerts, samples", now);
   refreshDisplay(true);
   bool ok = true;
@@ -6336,6 +6421,13 @@ static void maintTick(uint32_t now) {
         lostMs             = 0;
         goodSince          = now;
         WiFi.setTxPower(WEB_TX_POWER_HOME);       // some drivers reset it on connect
+        // Weak at the parking spot: the upload crawls at 13 dBm. A bit more
+        // power for the transfer (watch the Overview's power-dip card).
+        if (WiFi.RSSI() < HOME_WEAK_RSSI) {
+          WiFi.setTxPower(WEB_TX_POWER_HOME_WEAK);
+          Console.printf("[HOME] weak home signal (%d dBm): transmit power raised for the upload\n",
+                         static_cast<int>(WiFi.RSSI()));
+        }
         Console.printf("[HOME] joined %s (%d dBm, channel %d)\n",
                        WiFi.BSSIDstr().c_str(), static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()));
         maintStartServices();

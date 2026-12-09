@@ -281,11 +281,24 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) != length:
             log(f"short upload from {self.client_address[0]}: {len(body)} of {length} bytes")
             return self.reply(400, "short body")
+        sent = len(body)
+        if self.headers.get("X-AirWatch-Encoding", "") == "zlib":
+            # Compressed by the board; the reply confirms the ORIGINAL size and CRC.
+            try:
+                d = zlib.decompressobj()
+                body = bytearray(d.decompress(bytes(body), 4 * MAX_BYTES))
+                if d.unconsumed_tail or not d.eof:
+                    raise ValueError("too large or incomplete")
+            except (zlib.error, ValueError) as e:
+                log(f"bad compressed upload from {self.client_address[0]}: {e}")
+                return self.reply(400, "bad compressed body")
+            length = len(body)
 
         with UPLOAD_LOCK:
             path = self.save_upload(kind, drive, body)
         crc = zlib.crc32(body) & 0xFFFFFFFF
-        log(f"saved {path} ({length} bytes, crc {crc:08x}) from {self.client_address[0]}")
+        log(f"saved {path} ({length} bytes, crc {crc:08x}"
+            + (f", sent compressed as {sent} bytes" if sent != length else "") + f") from {self.client_address[0]}")
         self.reply(200, f"OK {length} {crc:08x}")
         try:
             STORE.ingest(path)
@@ -421,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/healthz":          # before the password: Docker's health check has none
-            return self.reply(200, "ok")
+            return self.reply(200, "ok zlib")  # "zlib": the board may send compressed uploads
         if url.path == "/firmware":         # the board: token, not the page password
             return self.firmware(urllib.parse.parse_qs(url.query))
         if url.path == "/quiet":

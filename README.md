@@ -250,6 +250,19 @@ It brightens as the signal gets stronger. Type `led` to run a colour test.
 
 ## Web page
 
+**At home, with GPS (the normal case).** The board learns where home is the
+first time it's joined to your Wi-Fi and parked for 15 s (or set `HOME_LAT` /
+`HOME_LON` in `secrets.h`). After that, position decides:
+- it joins your Wi-Fi only within **75 m** of home, never from down the road;
+- inside that area a weak or dropped connection never counts as leaving: it
+  keeps reconnecting;
+- it goes back to listening as soon as you're **150 m** away (or driving), and
+  is ready for the next arrival straight away;
+- after Exit or the 15-minute idle timeout it stays out until you've left the
+  home area.
+
+The rules below apply when there's no GPS fix (a garage, a cold start).
+
 **At home.** When the board has heard your home network for about 3 s, it pauses
 Wi-Fi listening (Bluetooth keeps running) and joins it. It goes straight to the
 strongest access point it just heard, with no scan of every channel (it falls
@@ -267,12 +280,12 @@ you're moving, for at most 2 minutes. Open
     20 s, 40 s, 80 s and so on, up to every 5 minutes;
   - when you press Exit;
   - after 15 minutes with no page requests.
-- After that it stays out of home mode until you have been away for 1 minute,
+- After that it stays out of home mode until it hasn't heard home for 30 s,
   or the power is cycled. So it won't grab your Wi-Fi again at the end of the
   street. If it left because the signal faded but you pulled in after all, it
   also re-arms once home is strong (-75 dBm or better) for 10 s, once the GPS
   shows you stopped for 20 s with home in view, or (no GPS fix) after hearing
-  home for a minute.
+  home for 30 s.
 - It starts joining only with a decent signal (-78 dBm or better), once you've
   stopped, or after hearing home for 30 s, so it doesn't grab the Wi-Fi from
   the street and then lose it as you park.

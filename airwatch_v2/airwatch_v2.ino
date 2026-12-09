@@ -135,6 +135,13 @@
  *   (1 min), i.e. you drove away and came back. After driving away it also
  *   re-arms when home is strong (-75 dBm) for 10 s, when the GPS shows you
  *   stopped for 20 s with home in view, or (no GPS fix) home heard for 1 min.
+ *   HOME AREA (GPS): once the board knows where home is (learned the first
+ *   time it is joined and parked 15 s, or HOME_LAT / HOME_LON in secrets.h)
+ *   and has a GPS fix, position decides instead: it joins only within 75 m
+ *   of home, a weak or dropped link there is never "leaving", and it goes
+ *   back to listening beyond 150 m - re-armed for the next arrival at once,
+ *   no waiting. Exit / idle hold it out until you leave the home area.
+ *   The rest of this paragraph is for when there is no GPS fix.
  *   With the GPS showing you stopped, a weak or lost link is not "leaving":
  *   it keeps reconnecting, then backs off and retries. It starts joining
  *   only at -78 dBm or better, once stopped, or after 30 s (not from the
@@ -495,7 +502,7 @@ constexpr size_t   JOURNAL_FILE_MAX           = 128 * 1024;
 constexpr uint32_t HOME_SETTLE_MS             = 3000;    // home heard this long before joining
 constexpr uint32_t HOME_GAP_MS                = 15000;   // silent this long = no longer "at home"
 constexpr int8_t   HOME_MIN_RSSI              = -85;     // ignore it when this faint
-constexpr uint32_t HOME_RELEASE_MS            = 60000;   // away this long re-arms it (a short errand is enough)
+constexpr uint32_t HOME_RELEASE_MS            = 30000;   // no GPS fix: not heard this long re-arms it
 constexpr uint32_t MAINT_JOIN_TIMEOUT_MS      = 20000;   // could not join in this long: give up
 constexpr uint32_t MAINT_FAST_JOIN_MS         = 6000;    // direct join to the strongest AP; then scan all channels
 constexpr uint32_t MAINT_RETRY_FIRST_MS       = 20000;   // after a failed join, try again this soon ...
@@ -511,7 +518,11 @@ constexpr uint32_t HOME_STEADY_MS             = 120000;  // home heard this long
                                                          // the strength (clears a drive-away lock, ends an alert hold)
 constexpr float    HOME_STOPPED_MPH           = 3.0f;
 constexpr uint32_t HOME_PARKED_REARM_MS       = 20000;   // GPS stopped this long + home heard: parked, re-arm
-constexpr uint32_t HOME_REARM_STEADY_MS       = 60000;   // no GPS fix: home heard this long re-arms a drive-away lock
+constexpr uint32_t HOME_REARM_STEADY_MS       = 30000;   // no GPS fix: home heard this long re-arms a drive-away lock
+constexpr float    HOME_AREA_IN_M             = 75.0f;   // home area (GPS): join the Wi-Fi only within this of home ...
+constexpr float    HOME_AREA_OUT_M            = 150.0f;  // ... and back to listening only beyond this
+constexpr uint32_t HOME_LEARN_MS              = 15000;   // joined + GPS stopped this long: this is home (first time)
+constexpr uint32_t HOME_MOVE_MS               = 300000;  // ... this long somewhere else entirely: you moved
 constexpr int8_t   HOME_JOIN_RSSI             = -78;     // start joining at this or better (not from the street) ...
 constexpr uint32_t HOME_JOIN_ANYWAY_MS        = 30000;   // ... or once stopped, or after hearing it this long
 constexpr uint32_t MAINT_PARKED_RETRY_MS      = 10000;   // parked with no link: try to reconnect this often
@@ -1167,6 +1178,9 @@ struct AudioState {
 };
 
 // What the OLED / LED should show right now.
+// Home mode by GPS position (see "Home area" near homeDriving).
+enum HomeArea : uint8_t { AREA_UNKNOWN = 0, AREA_INSIDE, AREA_NEAR, AREA_OUTSIDE };
+
 struct AlertView {
   bool     active;
   uint8_t  tier;
@@ -3198,6 +3212,74 @@ static bool homeDriving(uint32_t now) {
   if (!gpsFixFresh(now) || gps.speedMph < HOME_DRIVING_MPH) { fastSince = 0; return false; }
   if (fastSince == 0) fastSince = now;
   return (now - fastSince) >= HOME_DRIVING_MS;
+}
+
+// ---------------- Home area (GPS) ----------------
+// Where home is decides home mode whenever the GPS has a fix: join the Wi-Fi
+// only within HOME_AREA_IN_M (not from down the road), never treat a weak or
+// dropped link there as leaving, and go back to listening beyond
+// HOME_AREA_OUT_M. The spot is learned the first time the board is joined
+// and parked (HOME_LEARN_MS stopped), kept on the board (NVS), refined on
+// later arrivals; HOME_LAT / HOME_LON in secrets.h fix it instead.
+// Without a fix the Wi-Fi rules decide, as before.
+float homeLat = 0, homeLon = 0;
+bool  homePosKnown = false;
+bool  homePosFixed = false;          // from secrets.h: never learned over
+
+static float metersBetween(float aLat, float aLon, float bLat, float bLon) {
+  const float dy = (aLat - bLat) * 111320.0f;
+  const float dx = (aLon - bLon) * 111320.0f * cosf(aLat * 0.01745329f);
+  return sqrtf(dx * dx + dy * dy);
+}
+
+static HomeArea homeArea(uint32_t now) {
+  if (!homePosKnown || !gpsFixFresh(now)) return AREA_UNKNOWN;
+  const float d = metersBetween(static_cast<float>(gps.lat), static_cast<float>(gps.lon), homeLat, homeLon);
+  return d <= HOME_AREA_IN_M ? AREA_INSIDE : d > HOME_AREA_OUT_M ? AREA_OUTSIDE : AREA_NEAR;
+}
+
+static void homePosBegin() {
+#if defined(HOME_LAT) && defined(HOME_LON)
+  homeLat = HOME_LAT; homeLon = HOME_LON;
+  homePosKnown = homePosFixed = true;
+#else
+  Preferences p;
+  if (p.begin("homepos", true)) {
+    if (p.isKey("lat")) { homeLat = p.getFloat("lat", 0); homeLon = p.getFloat("lon", 0); homePosKnown = true; }
+    p.end();
+  }
+#endif
+  Console.printf("[HOME] home area: %s\n", homePosKnown ? (homePosFixed ? "set in secrets.h" : "learned")
+                                                       : "not learned yet (first parked arrival)");
+}
+
+static void homePosSave(float lat, float lon, const char* why) {
+  homeLat = lat; homeLon = lon; homePosKnown = true;
+  Preferences p;
+  if (p.begin("homepos", false)) { p.putFloat("lat", lat); p.putFloat("lon", lon); p.end(); }
+  Console.printf("[HOME] home area %s\n", why);
+}
+
+// maintTick, while joined to the home Wi-Fi.
+static void homePosLearn(uint32_t now) {
+  static uint32_t stoppedSince = 0;
+  static bool refined = false;                 // once per boot
+  if (homePosFixed) return;
+  if (!gpsFixFresh(now) || gps.speedMph >= HOME_STOPPED_MPH) { stoppedSince = 0; return; }
+  if (stoppedSince == 0) stoppedSince = now;
+  const uint32_t still = now - stoppedSince;
+  const float lat = static_cast<float>(gps.lat), lon = static_cast<float>(gps.lon);
+  if (!homePosKnown) {
+    if (still >= HOME_LEARN_MS) homePosSave(lat, lon, "learned (joined and parked)");
+    return;
+  }
+  const float d = metersBetween(lat, lon, homeLat, homeLon);
+  if (d > 2 * HOME_AREA_OUT_M) {
+    if (still >= HOME_MOVE_MS) homePosSave(lat, lon, "moved (joined and parked somewhere new)");
+  } else if (!refined && still >= HOME_LEARN_MS && d > 10.0f) {
+    refined = true;                            // average in today's spot a little
+    homePosSave(homeLat + (lat - homeLat) * 0.2f, homeLon + (lon - homeLon) * 0.2f, "refined");
+  }
 }
 #endif
 
@@ -6521,7 +6603,12 @@ static void maintTick(uint32_t now) {
     // instead of locking home mode (which needed a power cycle to undo).
     static uint32_t parkedLostMs = 0;
     static uint32_t lastReconnect = 0;
-    const bool parked = gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH;
+    const HomeArea area = homeArea(now);
+    if (area == AREA_OUTSIDE) maintExit("left the home area (GPS)", MAINT_EXIT_LEAVE);
+    if (up) homePosLearn(now);
+    // In the home area, or stopped: a poor link is never "leaving".
+    const bool parked = area == AREA_INSIDE || area == AREA_NEAR ||
+                        (gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH);
     if (leaving && parked) {
       goodSince = 0;
       lostMs = 0;
@@ -6583,6 +6670,29 @@ static void homeTick(uint32_t now) {
   if (!stoppedNow) stoppedSince = 0;
   else if (stoppedSince == 0) stoppedSince = now;
   const bool heardNow = haveSeen && (now - lastSeen) < HOME_GAP_MS;
+
+  // With a GPS fix and a known home spot, the home area decides.
+  const HomeArea area = homeArea(now);
+  if (area != AREA_UNKNOWN) {
+    if (area == AREA_OUTSIDE) {               // away: listening, and ready for the next arrival
+      if (homeLocked) {
+        homeLocked = false;
+        Console.println(F("[HOME] outside the home area: maintenance mode re-armed"));
+      }
+      homeRetryAt = 0;
+      return;
+    }
+    if (homeLocked || area != AREA_INSIDE) return;   // e.g. Exit pressed at home: until you leave
+    if (homeRetryAt != 0) {
+      if (!timeReached(now, homeRetryAt)) return;
+      homeRetryAt = 0;
+    }
+    const bool policeMoving = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow;
+    if (homeDriving(now) || policeMoving) return;
+    arrivalHeardAt = heardNow ? streakStart : now;
+    maintEnter(now, "in the home area (GPS)");
+    return;
+  }
 
   if (homeLocked) {
     const uint32_t away = haveSeen ? (now - lastSeen) : now;   // since boot if never heard
@@ -6867,6 +6977,9 @@ void setup() {
     fatalInitError("Database sanity check failed");
   }
   loadQuietRouters(false);             // secrets.h now; the saved server list once storage is up
+#if HOME_SYNC
+  homePosBegin();
+#endif
 #if HOME_SYNC && defined(HOME_WIFI_BSSID)
   parseHomeBssids(HOME_WIFI_BSSID);   // read by the capture callback: fill it before promiscuous mode
 #endif

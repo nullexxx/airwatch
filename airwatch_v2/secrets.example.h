@@ -43,6 +43,12 @@
 // #define HOME_STATIC_IP   "192.168.20.50"
 // #define HOME_GATEWAY     "192.168.20.1"
 
+// Optional: where home is. Normally not needed - the board learns it the
+// first time it is joined to your Wi-Fi and parked (with a GPS fix) and keeps
+// it on the board. Set it here to fix it instead (decimal degrees).
+// #define HOME_LAT         37.12345f
+// #define HOME_LON         -77.12345f
+
 // With the airwatch-builder container running too, the board also installs
 // the newest firmware from the same server on arrival. To stop that (e.g.
 // while testing your own builds), uncomment:

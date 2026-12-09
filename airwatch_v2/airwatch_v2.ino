@@ -133,8 +133,12 @@
  *   After Exit, an idle timeout or a crash it will not open the page again
  *   by itself until it has not heard your home network for HOME_RELEASE_MS
  *   (1 min), i.e. you drove away and came back. After driving away it also
- *   re-arms when home is strong (-75 dBm) and steady for 10 s, or heard
- *   without a break for 2 min, while not driving (you pulled in after all). A join that failed is retried while
+ *   re-arms when home is strong (-75 dBm) for 10 s, when the GPS shows you
+ *   stopped for 20 s with home in view, or (no GPS fix) home heard for 1 min.
+ *   With the GPS showing you stopped, a weak or lost link is not "leaving":
+ *   it keeps reconnecting, then backs off and retries. It starts joining
+ *   only at -78 dBm or better, once stopped, or after 30 s (not from the
+ *   street). A join that failed is retried while
  *   parked: 20 s, 40 s, 80 s ... up to every 5 min. A power cycle re-arms it.
  *   It joins the strongest home access point it just heard directly (no
  *   all-channel scan); if that has not worked in 6 s it scans every channel.
@@ -505,7 +509,13 @@ constexpr int8_t   HOME_PARKED_RSSI           = -75;     // a drive-away lock cl
 constexpr uint32_t HOME_PARKED_MS             = 10000;   // ... for this long, not driving (parked after all)
 constexpr uint32_t HOME_STEADY_MS             = 120000;  // home heard this long without a break: parked, whatever
                                                          // the strength (clears a drive-away lock, ends an alert hold)
-constexpr float    HOME_STOPPED_MPH           = 3.0f;    // GPS: slower than this = stopped (alerts do not delay home mode)
+constexpr float    HOME_STOPPED_MPH           = 3.0f;
+constexpr uint32_t HOME_PARKED_REARM_MS       = 20000;   // GPS stopped this long + home heard: parked, re-arm
+constexpr uint32_t HOME_REARM_STEADY_MS       = 60000;   // no GPS fix: home heard this long re-arms a drive-away lock
+constexpr int8_t   HOME_JOIN_RSSI             = -78;     // start joining at this or better (not from the street) ...
+constexpr uint32_t HOME_JOIN_ANYWAY_MS        = 30000;   // ... or once stopped, or after hearing it this long
+constexpr uint32_t MAINT_PARKED_RETRY_MS      = 10000;   // parked with no link: try to reconnect this often
+constexpr uint32_t MAINT_PARKED_GIVEUP_MS     = 60000;   // ... for this long, then back off and retry later    // GPS: slower than this = stopped (alerts do not delay home mode)
 constexpr uint32_t ROAD_WINDOW_MS             = 15000;   // road access: hold the button within this of power-up
 constexpr uint32_t ROAD_HOLD_MS               = 3000;    // ...for this long
 constexpr uint32_t MAINT_IDLE_MS              = 15UL * 60UL * 1000UL; // no page request this long: leave
@@ -6506,7 +6516,25 @@ static void maintTick(uint32_t now) {
     // Leaving locks home mode until you have been away HOME_RELEASE_MS, so
     // it does not grab your Wi-Fi again at the end of the street.
     const bool leaving = !up || (WiFi.RSSI() <= HOME_LEAVE_RSSI);
-    if (leaving) {
+    // Parked (GPS shows you stopped) with a poor link is not driving away:
+    // keep trying to reconnect, and after a while back off and retry
+    // instead of locking home mode (which needed a power cycle to undo).
+    static uint32_t parkedLostMs = 0;
+    static uint32_t lastReconnect = 0;
+    const bool parked = gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH;
+    if (leaving && parked) {
+      goodSince = 0;
+      lostMs = 0;
+      parkedLostMs += step;
+      if (!up && (now - lastReconnect) >= MAINT_PARKED_RETRY_MS) {
+        lastReconnect = now;
+        Console.println(F("[HOME] parked, home Wi-Fi link lost: reconnecting"));
+        WiFi.reconnect();
+      }
+      if (parkedLostMs >= MAINT_PARKED_GIVEUP_MS)
+        maintExit("home Wi-Fi too weak where parked - will retry", MAINT_EXIT_RETRY);
+    } else if (leaving) {
+      parkedLostMs = 0;
       goodSince = 0;
       lostMs += step;
       if (lostMs >= MAINT_LOST_MS) {
@@ -6514,6 +6542,7 @@ static void maintTick(uint32_t now) {
         maintExit("home Wi-Fi out of reach", MAINT_EXIT_LEAVE);
       }
     } else {
+      parkedLostMs = 0;
       if (goodSince == 0) goodSince = now;
       if (lostMs != 0 && (now - goodSince) >= MAINT_RECOVER_MS) lostMs = 0;
     }
@@ -6549,6 +6578,12 @@ static void homeTick(uint32_t now) {
     streak = false;
   }
 
+  static uint32_t stoppedSince = 0;      // GPS fresh and under HOME_STOPPED_MPH since
+  const bool stoppedNow = gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH;
+  if (!stoppedNow) stoppedSince = 0;
+  else if (stoppedSince == 0) stoppedSince = now;
+  const bool heardNow = haveSeen && (now - lastSeen) < HOME_GAP_MS;
+
   if (homeLocked) {
     const uint32_t away = haveSeen ? (now - lastSeen) : now;   // since boot if never heard
     // A drive-away lock that was wrong (you pulled in after all, at the edge
@@ -6561,9 +6596,10 @@ static void homeTick(uint32_t now) {
       homeLocked = false;
       Console.println(F("[HOME] away from home long enough: maintenance mode re-armed"));
     } else if (homeLockLeave && ((strongSince != 0 && (now - strongSince) >= HOME_PARKED_MS) ||
-                                 (streak && (now - streakStart) >= HOME_STEADY_MS && !homeDriving(now)))) {
+                                 (stoppedSince != 0 && (now - stoppedSince) >= HOME_PARKED_REARM_MS && heardNow) ||
+                                 (streak && (now - streakStart) >= HOME_REARM_STEADY_MS && !homeDriving(now)))) {
       homeLocked = false;
-      Console.println(F("[HOME] home Wi-Fi strong and steady: parked at home, re-armed"));
+      Console.println(F("[HOME] parked at home after all: maintenance mode re-armed"));
     } else {
       return;
     }
@@ -6578,7 +6614,10 @@ static void homeTick(uint32_t now) {
   const bool stopped = gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH;
   const bool holdForAlert = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stopped &&
                             (now - streakStart) < HOME_STEADY_MS;   // not forever: a neighbour's gear
-  if (streak && (now - streakStart) >= HOME_SETTLE_MS && !holdForAlert && !homeDriving(now)) {
+  // Not from the street: a decent signal, or stopped, or heard for a while.
+  const bool joinable = homeBeaconRssi >= HOME_JOIN_RSSI || stoppedNow ||
+                        (now - streakStart) >= HOME_JOIN_ANYWAY_MS;
+  if (streak && (now - streakStart) >= HOME_SETTLE_MS && joinable && !holdForAlert && !homeDriving(now)) {
     arrivalHeardAt = streakStart;
     maintEnter(now, "home Wi-Fi in view");
   }

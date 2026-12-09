@@ -259,7 +259,9 @@ you're moving, for at most 2 minutes. Open
 <http://airwatch.local>, or the address shown on the screen.
 - It goes back to listening when any of these happens:
   - about 5 s after you drive out of range (a connection that drops and comes
-    back counts as leaving unless it stays up for 10 s);
+    back counts as leaving unless it stays up for 10 s). Not while the GPS
+    shows you stopped: parked with a weak signal it keeps reconnecting, and
+    after a minute backs off and tries again later;
   - straight away if the GPS shows you driving (10 mph or more for 3 s);
   - when joining hasn't worked within 20 s. It tries again while parked: after
     20 s, 40 s, 80 s and so on, up to every 5 minutes;
@@ -268,8 +270,12 @@ you're moving, for at most 2 minutes. Open
 - After that it stays out of home mode until you have been away for 1 minute,
   or the power is cycled. So it won't grab your Wi-Fi again at the end of the
   street. If it left because the signal faded but you pulled in after all, it
-  also re-arms once home is strong (-75 dBm or better) for 10 s, or heard
-  without a break for 2 minutes.
+  also re-arms once home is strong (-75 dBm or better) for 10 s, once the GPS
+  shows you stopped for 20 s with home in view, or (no GPS fix) after hearing
+  home for a minute.
+- It starts joining only with a decent signal (-78 dBm or better), once you've
+  stopped, or after hearing home for 30 s, so it doesn't grab the Wi-Fi from
+  the street and then lose it as you park.
 - While the GPS shows you driving, it doesn't enter home mode at all.
 - Your phone must be able to reach it: client isolation on an "IoT" network or a
   separate VLAN will block the page.

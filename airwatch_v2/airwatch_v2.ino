@@ -86,9 +86,9 @@
  *   BACKGROUND SAMPLES: every 3 min while driving, a silent snapshot (same
  *   lines, header #SAMPLE) goes to /samples.log for the log server's
  *   signature finder to compare police sightings against.
- *   Phone-type Bluetooth (random-address Apple / Microsoft / Samsung /
- *   Google-Android adverts that match no signature) is left out to keep
- *   marks readable.
+ *   Marks keep everything heard, phone-type Bluetooth included; only the
+ *   background samples leave out phone-type adverts (random-address Apple /
+ *   Microsoft / Samsung / Google-Android ones that match no signature).
  *     tap          = "I see police"      (saw=POLICE in the log)
  *     hold ~1 s    = "nothing is there"  (saw=NOTHING in the log)
  *   The mark also records by itself whether the detector was alerting
@@ -756,7 +756,7 @@ const SSIDTarget ssidTargets[] = {
   {"WATCHGUARD",  "WatchGuard Video",  CAT_HIGH_CONF, MATCH_PREFIX},
   {"VISTA",       "Motorola Vista",    CAT_LOW_CONF,  MATCH_PREFIX},    // LOW: "Vista..." apartments, hotels
   {"POLICE",      "Police Network",    CAT_HIGH_CONF, MATCH_SUBSTRING},
-  {"PATROL",      "Patrol Unit",       CAT_LOW_CONF,  MATCH_SUBSTRING},   // LOW: "Paw Patrol", security patrols
+  {"PATROL",      "Patrol Unit",       CAT_HIGH_CONF, MATCH_SUBSTRING},   // POLICE (owner's call: false alarms over misses)
   {"GETAC",       "Getac Unit",        CAT_HIGH_CONF, MATCH_PREFIX},
   {"MDT-",        "Mobile Terminal",   CAT_HIGH_CONF, MATCH_PREFIX},
   {"COBAN",       "Coban Unit",        CAT_HIGH_CONF, MATCH_PREFIX},
@@ -796,6 +796,7 @@ const SSIDTarget ssidTargets[] = {
   {"4RE-",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
   {"4RE_",        "WatchGuard 4RE?",   CAT_LOW_CONF,  MATCH_PREFIX},
   {"M500-",       "WatchGuard M500?",  CAT_LOW_CONF,  MATCH_PREFIX},
+  {"V300-",       "WatchGuard V300?",  CAT_LOW_CONF,  MATCH_PREFIX},   // restored (one hit so far was a Shenzhen Phaten device)
   {"V700-",       "WatchGuard V700?",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"MP70-",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
   {"MP70_",       "Sierra MP70?",      CAT_LOW_CONF,  MATCH_PREFIX},
@@ -826,7 +827,6 @@ const IgnoredSSIDTarget ignoredSsidTargets[] = {
   {"AMBULANCE", MATCH_SUBSTRING},
   {"TRANSIT",   MATCH_SUBSTRING},
   {"SCHOOL",    MATCH_SUBSTRING},
-  {"HCPS",      MATCH_WORD},        // Henrico County Public Schools ("HCPS ConnectED" bus Peplinks)
   {"EMS",       MATCH_WORD},
   {"EMT",       MATCH_WORD},
   {"BUS",       MATCH_WORD},
@@ -862,21 +862,19 @@ struct QuietRouter { uint8_t mac[6]; float lat; float lon; };
 QuietRouter quietRouters[QUIET_ROUTERS_MAX];
 size_t      numQuietRouters = 0;
 
+// Emptied at the owner's request (Dec 2026): IBR200-, MBR1200B- and the
+// E100/E102/E110/E300/E3000 factory names now alert and log as normal until
+// the drives prove one stationary (then quiet it by place: Fixed routers tab).
+// To cap a factory name at QUIET again, list its prefix here.
 const char* const quietSsidTargets[] = {
-  "IBR200-",   // kiosk / signage / ATM gateway, not a vehicle router
-  "MBR1200B-", // old small-office router, not a vehicle model
-  "E100-",
-  "E102-",
-  "E110-",
-  "E300-",
-  "E3000-"
+  ""
 };
-constexpr size_t NUM_QUIET_SSID_TARGETS = sizeof(quietSsidTargets) / sizeof(quietSsidTargets[0]);
+constexpr size_t NUM_QUIET_SSID_TARGETS = 0;   // empty: see above
 constexpr char QUIET_LABEL[] = "Cradlepoint E-series";
 
 // Bluetooth company IDs of phone / laptop / watch makers. Adverts from a
-// random address carrying one of these, and matching no signature, are not
-// written to the mark log.
+// random address carrying one of these, and matching no signature, are
+// flagged as phone-type: kept in marks, left out of background samples.
 const uint16_t blePhoneCompanyIds[] = {
   0x004C,   // Apple
   0x0006,   // Microsoft
@@ -1034,6 +1032,7 @@ struct Observation {
   uint8_t  ouis[OBS_MAX_VENDOR_OUIS * 3];
   uint8_t  detail[OBS_DETAIL_LEN];   // BLE: raw advert. Wi-Fi: WPS text, NUL-terminated
   uint32_t fp;             // Wi-Fi: layout fingerprint of its beacon / probe (0 = none)
+  bool     phone;          // BLE: phone/earbud/tracker-type advert (in marks, not in samples)
 };
 
 struct RecentEntry {
@@ -1060,6 +1059,7 @@ struct RecentEntry {
   int8_t   markedRssi;     // bestRssi when it was last written
   uint32_t markedAt;       // when it was last written
   uint32_t fp;             // Wi-Fi: layout fingerprint (see obsExtractIeDetail), 0 = none
+  bool     phone;          // BLE: phone-type advert: written in marks, left out of samples
 };
 
 // Small always-in-RAM companion of recentTable[], one per slot, holding
@@ -1985,18 +1985,6 @@ static const SSIDTarget* classifySsid(const char* ssid, bool& ignored, size_t* m
   return match;
 }
 
-// Consumer gear whose WPS data names a police-type maker: Motorola-brand
-// (ARRIS) SURFboard cable modems and gateways say "Motorola" - drives 91
-// and 120 each beeped on an "SBG6700AC-xxxx" modem. Upper case, anywhere in
-// any WPS field (maker, model, device name) cancels the whole WPS match.
-const char* const wpsNotPolice[] = {"SBG", "SB6", "SURFBOARD", "ARRIS"};
-
-static bool wpsIsConsumer(const char* wps) {
-  for (const char* x : wpsNotPolice)
-    if (strstr(wps, x)) return true;
-  return false;
-}
-
 static const WPSTarget* matchWPS(const char* wps, size_t* matchedIndex = nullptr) {
   if (!wps || !*wps) return nullptr;
 
@@ -2067,7 +2055,6 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
         }
 
         size_t subOffset = 4;
-        bool wpsConsumer = false;          // a field named consumer gear (see wpsNotPolice)
         while (subOffset + 4 <= tagLen) {
           const uint16_t attrType = (static_cast<uint16_t>(tagPayload[subOffset]) << 8) |
                                      tagPayload[subOffset + 1];
@@ -2088,7 +2075,6 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
             memcpy(tempAttr, attrVal, copyLen);
             tempAttr[copyLen] = '\0';
             normalizeStringUpper(tempAttr);
-            if (wpsIsConsumer(tempAttr)) wpsConsumer = true;
 
             size_t hitIdx = 0;
             const WPSTarget* match = matchWPS(tempAttr, &hitIdx);
@@ -2102,26 +2088,12 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
           }
           subOffset += 4 + attrLen;
         }
-        if (wpsConsumer && out.wpsMatch && out.wpsMatch->category != CAT_HIGH_CONF) out.wpsMatch = nullptr;
       }
     }
 
     offset += 2 + tagLen;
   }
 
-  // The same SURFboard gear by its factory network name ("SBG6700AC-CBA9A"):
-  // its WPS fields do not always name the model (drive 128 beeped on one
-  // after the WPS check went in).
-  if (out.wpsMatch && out.wpsMatch->category != CAT_HIGH_CONF && out.ssidLen >= 3) {
-    char head[12];
-    const size_t n = std::min<size_t>(out.ssidLen, sizeof(head) - 1);
-    memcpy(head, out.ssid, n);
-    head[n] = '\0';
-    normalizeStringUpper(head);
-    if (strncmp(head, "SBG", 3) == 0 || strncmp(head, "SB6", 3) == 0 || strncmp(head, "SB8", 3) == 0 ||
-        strncmp(head, "ARRIS", 5) == 0 || strncmp(head, "SURFBOARD", 9) == 0)
-      out.wpsMatch = nullptr;
-  }
   out.bytesConsumed = offset;
   out.structurallyComplete = (offset == len);
 }
@@ -3129,6 +3101,7 @@ static void recentNote(const Observation& o, uint32_t now) {
   if (o.hasPeer) { memcpy(e->peer, o.peer, 6); e->hasPeer = true; }
   if (o.ouiCount) { memcpy(e->ouis, o.ouis, sizeof(e->ouis)); e->ouiCount = o.ouiCount; }
   if (o.fp) e->fp = o.fp;
+  e->phone = o.phone;
   if (o.kind & (OBS_BLE | OBS_BLE_PUBLIC)) {
     // keep the fullest advert seen (a device may alternate short and long ones)
     if (o.detailLen >= e->detailLen && o.detailLen > 0) {
@@ -3448,6 +3421,7 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
   uint16_t* order = recentOrder;
   for (size_t i = 0; i < recentCap; ++i) {
     if (!recentIndex[i].key || (now - recentIndex[i].lastSeen) >= MARK_WINDOW_MS) continue;
+    if (sample && recentTable[i].phone) continue;   // background samples only: marks keep phones
     order[heard++] = static_cast<uint16_t>(i);
   }
   std::sort(order, order + heard, [](uint16_t a, uint16_t b) {
@@ -3508,10 +3482,8 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
   for (size_t n = 0; n < heard; ++n) {
     RecentEntry& r = recentTable[order[n]];
 
-    // Follow-up: skip what an earlier mark already holds, unless it has
-    // come clearly closer since.
-    if (followUp && r.marked && (now - r.markedAt) < MARK_WINDOW_MS &&
-        static_cast<int>(r.bestRssi) < static_cast<int>(r.markedRssi) + MARK_FOLLOWUP_RSSI_DB) continue;
+    // Every mark is complete, follow-ups included (owner's rule: a visual
+    // confirmation keeps everything that was heard).
     if (!sample) {               // samples leave the follow-up bookkeeping alone
       r.marked     = true;
       r.markedAt   = now;
@@ -4516,17 +4488,14 @@ static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
   // A HIGH match that rests on the company ID alone (no Axon service, name
   // or address prefix) is the one signature a stray device can fake by
   // accident. It still alerts on the first advert, but as LOW; a second
-  // advert makes it HIGH. With the fitness-band service present it stays LOW.
+  // advert makes it HIGH. (A fitness-band service alongside used to keep it
+  // LOW for good; removed at the owner's request: POLICE until proven otherwise.)
   if (matched && ev.category == CAT_HIGH_CONF &&
       (ev.reasons & (REASON_BLE_SERVICE | REASON_BLE_NAME)) == 0 &&
       !(ev.prefixIdx != 0xFF && prefixTargets[ev.prefixIdx].category == CAT_HIGH_CONF)) {
-    if (wearableService) {
-      ev.category  = CAT_LOW_CONF;
-      ev.labelRank = LABEL_RANK_LOW;
-    } else {
-      ev.soloCompany = true;
-    }
+    ev.soloCompany = true;
   }
+  (void)wearableService;   // still detected; no longer changes the tier
 
 #if ENABLE_MARK_LOG
   obs.detailLen = static_cast<uint8_t>((total < OBS_DETAIL_LEN) ? total : OBS_DETAIL_LEN);
@@ -4542,7 +4511,8 @@ static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
       if (blePhoneServiceIds[i] == obs.bleService) phoneAdvert = true;
     }
   }
-  if (!phoneAdvert && obsThrottlePass(bleObsThrottle, obs.mac, millis())) {
+  obs.phone = phoneAdvert;   // kept: marks are complete; only background samples leave phones out
+  if (obsThrottlePass(bleObsThrottle, obs.mac, millis())) {
     if (xQueueSend(obsQueue, &obs, 0) != pdTRUE) bump(obsDrops);
   }
 #endif

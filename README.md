@@ -87,7 +87,9 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   - Tap means "police are there".
   - Hold for about a second means "nothing is there".
   - Each mark saves everything heard in the last 30 s, plus anything that alerted
-    in the last 90 s.
+    in the last 90 s. Nothing is left out: phones, silenced Fire/EMS/school
+    devices and quiet routers are all written, and a follow-up tap saves the
+    full set again.
   - Three quick taps mute or unmute the alerts.
 - **Alert journal.** Every alert is logged automatically when it ends: when, what,
   peak signal, how long, and where.

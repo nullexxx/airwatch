@@ -128,8 +128,6 @@ def check_once():
     update_source()
     commit = run("git", "log", "-1", "--format=%h", "--", "airwatch_v2", cwd=SRC)
     subject = run("git", "log", "-1", "--format=%s", "--", "airwatch_v2", cwd=SRC)
-    # the build flags are part of the name: a build made without BLE 5 (an
-    # older builder) is replaced once this builder runs
     # the build flags and the toolchain are part of the name: a build made
     # by an older builder (other flags or versions) is replaced
     salt = " ".join(BLE5_FLAGS) + "|" + os.environ.get("AIRWATCH_TOOLCHAIN", "")

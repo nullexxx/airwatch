@@ -81,8 +81,9 @@
  *   who the device was talking to (peer=), how long it was in range
  *   (first=), and for Bluetooth the complete raw advert (adv=).
  *   Wi-Fi lines also list up to 6 network names the device searched for
- *   (probes="a|b"): a cruiser's laptop or radio looking for its agency's
- *   networks is a strong clue even when its router is off.
+ *   (probes="a|b") or asked to join (joined="a|b"): a cruiser's laptop or
+ *   radio looking for its agency's networks is a strong clue even when its
+ *   router is off.
  *   BACKGROUND SAMPLES: every 3 min while driving, a silent snapshot (same
  *   lines, header #SAMPLE) goes to /samples.log for the log server's
  *   signature finder to compare police sightings against.
@@ -425,8 +426,8 @@ constexpr size_t NUM_SCAN_CHANNELS = sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNEL
 // the airtime stays with the Wi-Fi sniffer (one shared 2.4 GHz radio).
 constexpr uint16_t BLE_SCAN_INTERVAL_MS       = 120;
 constexpr uint16_t BLE_SCAN_WINDOW_MS         = 30;
-// BLE 5 (built with -DCONFIG_BT_NIMBLE_EXT_ADV=1, as the builder and the
-// GitHub check do): extended adverts are heard on the regular 1M radio mode
+// BLE 5 (built with -DMYNEWT_VAL_BLE_EXT_ADV=1 -DCONFIG_BT_NIMBLE_EXT_ADV=1,
+// as the builder and the GitHub check do): extended adverts are heard on the regular 1M radio mode
 // at the same timing. Long range (Coded PHY) is a switch ("ble coded on"):
 // scanning both modes splits the window between them, so it widens to
 // BLE_SCAN_WINDOW_CODED_MS - less time for regular Bluetooth and Wi-Fi.
@@ -479,7 +480,8 @@ constexpr size_t   OBS_DETAIL_LEN             = 128;     // BLE 5 extended adver
 constexpr size_t   OBS_DETAIL_LEN             = 64;      // BLE: raw advert (31). Wi-Fi: WPS maker/model/name
 #endif
 constexpr size_t   OBS_MAX_VENDOR_OUIS        = 4;       // distinct vendor-IE codes kept per Wi-Fi device
-constexpr size_t   RECENT_PROBES              = 6;       // network names a device searched for (PSRAM only)
+constexpr size_t   RECENT_PROBES              = 6;       // network names a device searched for / joined (PSRAM only)
+static_assert(RECENT_PROBES <= 8, "probedMask / joinedMask are 8 bits");
 // Background samples: every SAMPLE_INTERVAL_MS while driving, a silent
 // snapshot like a mark (no sound, no button) goes to its own file. They are
 // the "normal traffic" baseline the log server's signature finder compares
@@ -905,7 +907,8 @@ constexpr size_t NUM_BLE_PHONE_COMPANY_IDS = sizeof(blePhoneCompanyIds) / sizeof
 
 // Google / Android service UUIDs (Fast Pair, Nearby, Find My Device network).
 // Random-address adverts whose first service is one of these, and that match
-// no signature, are phones, earbuds and trackers: not written to the mark log.
+// no signature, are phones, earbuds and trackers: flagged as phone-type (kept
+// in marks, left out of background samples).
 const uint16_t blePhoneServiceIds[] = {
   0xFCF1, 0xFEF3, 0xFE9F, 0xFE2C, 0xFEAA
 };
@@ -1056,6 +1059,7 @@ struct Observation {
   bool     phone;          // BLE: phone/earbud/tracker-type advert (in marks, not in samples)
   bool     hidden;         // Wi-Fi: beacon / probe answer of a hidden network
   uint8_t  apChannel;      // Wi-Fi: channel it says it is on (DS element), 0 = not given
+  bool     joined;         // Wi-Fi: text is the network it asked to join (assoc / reassoc request)
 };
 
 struct RecentEntry {
@@ -1078,6 +1082,8 @@ struct RecentEntry {
   uint8_t  ouis[OBS_MAX_VENDOR_OUIS * 3];
   uint8_t  detail[OBS_DETAIL_LEN];   // BLE: raw advert. Wi-Fi: WPS text, NUL-terminated
   uint8_t  probeCount;     // names in recentProbes[slot]
+  uint8_t  probedMask;     // bit i: it searched for recentProbes[slot][i] (probe request)
+  uint8_t  joinedMask;     // bit i: it asked to join recentProbes[slot][i] (assoc / reassoc)
   bool     marked;         // already written to the log during this stay in range
   int8_t   markedRssi;     // bestRssi when it was last written
   uint32_t markedAt;       // when it was last written
@@ -1316,6 +1322,7 @@ bool         dumpInProgress = false;    // mark log is printing: hold other seri
 ObsThrottle wifiObsThrottle{};     // touched only by the Wi-Fi task
 ObsThrottle bleObsThrottle{};      // touched only by the BLE host task
 volatile uint32_t obsDrops         = 0;
+volatile uint32_t phoneShed        = 0;     // phone-type adverts not queued while the queue was over half full
 bool     markLogReady              = false;
 uint8_t  markLogPercent            = 0;     // how full the mark storage is
 bool     telemetryOn               = false; // 2-second serial stats ('t' toggles)
@@ -3055,10 +3062,13 @@ static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t s
                              const uint8_t* ies = nullptr, size_t iesLen = 0) {
 #if ENABLE_MARK_LOG
   if (isGroupMac(h.addr2)) return;
-  // Salt: beacons separately from data, and each different searched-for name
-  // separately, so a burst of probes for several networks is not cut to one.
+  // Salt: beacons separately from data, and each different searched-for or
+  // joined name separately, so a burst of probes for several networks is not
+  // cut to one, and a join right after a (wildcard) probe is not cut either.
+  const bool joinReq = h.frameType == WIFI_PKT_MGMT && (h.subtype == 0x00 || h.subtype == 0x02);
   uint32_t salt = ies ? 0x9E3779B9UL : 0;
-  if (h.subtype == 0x04 && ssid && ssidLen) {
+  if (joinReq) salt ^= 0x85EBCA6BUL;
+  if ((h.subtype == 0x04 || joinReq) && ssid && ssidLen) {
     for (size_t i = 0; i < ssidLen; ++i) salt = (salt ^ ssid[i]) * 16777619UL;
   }
   if (!obsThrottlePass(wifiObsThrottle, h.addr2, millis(), salt)) return;
@@ -3073,6 +3083,7 @@ static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t s
   o.rssi    = h.rssi;
   o.channel = h.channel;
   if (ssid && ssidLen > 0) sanitizeText(o.text, sizeof(o.text), ssid, ssidLen);
+  o.joined = joinReq && o.text[0];
   if (ies && iesLen > 0) obsExtractIeDetail(o, ies, iesLen);
 
   // Who it was talking to: the receiver if that is one device, otherwise the
@@ -3144,19 +3155,25 @@ static void recentNote(const Observation& o, uint32_t now) {
   if (o.text[0]) { strncpy(e->text, o.text, sizeof(e->text) - 1); e->text[sizeof(e->text) - 1] = '\0'; }
   // Every different network name it searches for (a cruiser laptop or radio
   // looking for its agency's networks is one of the best clues there is).
-  if (recentProbes && (o.kind & OBS_PROBE_REQ) && o.text[0] && e->probeCount < RECENT_PROBES) {
-    bool known = false;
-    for (uint8_t i = 0; i < e->probeCount && !known; ++i) known = (strcmp(recentProbes[slot][i], o.text) == 0);
-    if (!known) {
-      strncpy(recentProbes[slot][e->probeCount], o.text, OBS_TEXT_LEN);
-      recentProbes[slot][e->probeCount][OBS_TEXT_LEN] = '\0';
-      ++e->probeCount;
+  // Networks it asked to join (association requests) go in the same list,
+  // flagged, and are written as joined="..." (its home / agency network).
+  if (recentProbes && ((o.kind & OBS_PROBE_REQ) || o.joined) && o.text[0]) {
+    uint8_t at = 0xFF;
+    for (uint8_t i = 0; i < e->probeCount && at == 0xFF; ++i) if (strcmp(recentProbes[slot][i], o.text) == 0) at = i;
+    if (at == 0xFF && e->probeCount < RECENT_PROBES) {
+      at = e->probeCount++;
+      strncpy(recentProbes[slot][at], o.text, OBS_TEXT_LEN);
+      recentProbes[slot][at][OBS_TEXT_LEN] = '\0';
+    }
+    if (at != 0xFF) {
+      if (o.joined) e->joinedMask |= static_cast<uint8_t>(1U << at);
+      else          e->probedMask |= static_cast<uint8_t>(1U << at);
     }
   }
   if (o.hasPeer) { memcpy(e->peer, o.peer, 6); e->hasPeer = true; }
   if (o.ouiCount) { memcpy(e->ouis, o.ouis, sizeof(e->ouis)); e->ouiCount = o.ouiCount; }
   if (o.fp) e->fp = o.fp;
-  e->phone = o.phone;
+  if (o.phone) e->phone = true;   // sticky for this stay: one phone-type advert is enough
   if (o.hidden) e->hidden = true;
   if (o.apChannel) e->apChannel = o.apChannel;
   if (o.kind & (OBS_BLE | OBS_BLE_PUBLIC)) {
@@ -3518,6 +3535,7 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
            static_cast<unsigned>(headerQueueWatermarkBoot), static_cast<unsigned>(HEADER_QUEUE_SIZE),
            static_cast<unsigned>(bleQueueWatermarkBoot), static_cast<unsigned>(BLE_QUEUE_SIZE),
            static_cast<unsigned long>(cacheEvictions));
+  f.printf(" phone_shed=%lu", static_cast<unsigned long>(phoneShed));
   // Bluetooth running at all (a failed start is otherwise silent), and BLE 5
   // extended / long-range adverts heard since power-on.
   f.printf(" ble=%s ble_ext=%lu ble_coded=%lu", bleReady ? (bleCodedOn ? "on+coded" : "on") : "off",
@@ -3570,14 +3588,19 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
              static_cast<unsigned long>(now - r.lastSeen),
              static_cast<unsigned long>(now - r.firstSeen));
     if (r.text[0])             f.printf(" %s=\"%s\"", ble ? "name" : "ssid", r.text);
-    if (!ble && r.probeCount && recentProbes) {           // every name it searched for
+    if (!ble && r.probeCount && recentProbes) {           // every name it searched for / asked to join
       const ProbeNames& pn = recentProbes[&r - recentTable];
-      f.print(" probes=\"");
-      for (uint8_t i = 0; i < r.probeCount; ++i) {
-        if (i) f.print('|');
-        for (const char* c = pn[i]; *c; ++c) f.print(*c == '|' ? '/' : *c);
+      for (uint8_t pass = 0; pass < 2; ++pass) {          // 0: probes="..."  1: joined="..."
+        bool first = true;
+        for (uint8_t i = 0; i < r.probeCount; ++i) {
+          // a name it both searched for and joined is in both lists
+          if (!(((pass ? r.joinedMask : r.probedMask) >> i) & 1U)) continue;
+          f.print(first ? (pass ? " joined=\"" : " probes=\"") : "|");
+          first = false;
+          for (const char* c = pn[i]; *c; ++c) f.print(*c == '|' ? '/' : *c);
+        }
+        if (!first) f.print('"');
       }
-      f.print('"');
     }
     if (r.kinds & OBS_HAS_CID) f.printf(" cid=%04X", r.bleCompany);
     if (r.bleService)          f.printf(" svc=%04X", r.bleService);
@@ -4590,7 +4613,13 @@ static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
     }
   }
   obs.phone = phoneAdvert;   // kept: marks are complete; only background samples leave phones out
-  if (obsThrottlePass(bleObsThrottle, obs.mac, millis())) {
+  // A crowd of phones / earbuds / tags must not crowd out everything else: while
+  // the queue is over half full (loop() is busy), phone-type adverts wait their
+  // turn (counted in phone_shed=). Normally the queue is near empty and every
+  // phone is reported once a second like anything else.
+  if (phoneAdvert && uxQueueMessagesWaiting(obsQueue) >= OBS_QUEUE_SIZE / 2) {
+    bump(phoneShed);
+  } else if (obsThrottlePass(bleObsThrottle, obs.mac, millis())) {
     if (xQueueSend(obsQueue, &obs, 0) != pdTRUE) bump(obsDrops);
   }
 #endif
@@ -5187,7 +5216,7 @@ static void runCommand(const char* cmd, bool fromWeb) {
                    bleCodedOn ? "both radio modes, 45 of every 120 ms (less regular Bluetooth and Wi-Fi time)"
                               : "regular mode only, 30 of every 120 ms");
 #else
-    Console.println(F("[BLE] this build has no BLE 5 (compile with -DCONFIG_BT_NIMBLE_EXT_ADV=1)"));
+    Console.println(F("[BLE] this build has no BLE 5 (compile with -DMYNEWT_VAL_BLE_EXT_ADV=1 -DCONFIG_BT_NIMBLE_EXT_ADV=1)"));
 #endif
 #endif
   } else if (strcasecmp(cmd, "led") == 0) {
@@ -5306,9 +5335,10 @@ static void outputDiagnostics(uint32_t now) {
                 static_cast<unsigned long>(channelErrors),
                 static_cast<unsigned long>(wifiRearms),
                 static_cast<unsigned long>(bleRestarts));
-  Console.printf("Mark log: %s, %u%% full, %u marks this drive | obs dropped: %lu | table: %u in %s\n",
+  Console.printf("Mark log: %s, %u%% full, %u marks this drive | obs dropped: %lu, phones held back: %lu | table: %u in %s\n",
                 markLogReady ? "ready" : "off", static_cast<unsigned>(markLogPercent),
                 static_cast<unsigned>(markCount), static_cast<unsigned long>(obsDrops),
+                static_cast<unsigned long>(phoneShed),
                 static_cast<unsigned>(recentCap), recentInPsram ? "PSRAM" : "RAM");
 #if HOME_SYNC
   Console.printf("Home Wi-Fi: %s | beacons %lu, last %d dBm%s\n",
@@ -5501,7 +5531,7 @@ async function status(){try{const j=await (await fetch('/status.json')).json();i
  const c=[['Sound',j.muted?'Muted':'On'],['Brightness',(j.night?'Dimmed':'Full')+' ('+(j.dim||'auto')+')'],['GPS',gpsTxt],['Clock',j.clock?new Date(j.clock).toLocaleString('en-US', {timeZone:TZ,dateStyle:'medium',timeStyle:'short'})+' Eastern':'Not set (needs a GPS fix)'],['Drive','#'+j.drive],['Marks this drive',j.marks],['Mark storage',j.logPct+'% · '+Math.round(j.logBytes/1024)+' KB'],
  ['Alert now',a],['Last alert',l],['Heard (30 s)','Wi-Fi '+j.wifi+' · BLE '+j.ble],['Uptime',fmtS(j.uptime)],
  ['Back to listening in',fmtS(j.idleLeft)+' idle'],['Address',j.ip],['Free memory',Math.round(j.heap/1024)+' KB'],
- ['BLE adverts',j.bleAdverts],['Target frames dropped',(j.drops??0)+' Wi-Fi · '+(j.bleDrops??0)+' Bluetooth',(j.drops||j.bleDrops)?1:0],['Obs dropped',j.obsDrops],['Last restart',j.lastReset||'?',j.lastResetBad]];
+ ['BLE adverts',j.bleAdverts],['Target frames dropped',(j.drops??0)+' Wi-Fi · '+(j.bleDrops??0)+' Bluetooth',(j.drops||j.bleDrops)?1:0],['Obs dropped',j.obsDrops],['Phone adverts held back',j.phoneShed??0],['Last restart',j.lastReset||'?',j.lastResetBad]];
  const g=$('#cards');g.textContent='';c.forEach(([k,v,bad])=>{const d=el('div','card'+(bad?' bad':''));d.append(el('div','k',k),el('div','v',String(v)));g.append(d)});
 }catch(e){$('#mode').textContent='offline'}}
 status();setInterval(status,3000);
@@ -5757,6 +5787,7 @@ static void webStatus() {
   j += ",\"heap\":"; j += static_cast<unsigned long>(esp_get_free_internal_heap_size());
   j += ",\"bleAdverts\":"; j += static_cast<unsigned long>(bleAdvertsSeen);
   j += ",\"obsDrops\":"; j += static_cast<unsigned long>(obsDrops);
+  j += ",\"phoneShed\":"; j += static_cast<unsigned long>(phoneShed);
   j += ",\"drops\":"; j += static_cast<unsigned long>(totalDrops);
   j += ",\"bleDrops\":"; j += static_cast<unsigned long>(bleDrops);
   j += ",\"alert\":{\"active\":"; j += alertView.active ? "true" : "false";

@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -29,12 +29,11 @@ CREATE TABLE IF NOT EXISTS lines(
   ssid TEXT, name TEXT, cid TEXT, svc TEXT, wps TEXT, vie TEXT, frames TEXT, peer TEXT,
   secs INT, first_ms INT, addr TEXT, adv TEXT, alerted TEXT, tier TEXT, src TEXT, label TEXT,
   why TEXT, at_lat REAL, at_lon REAL, at_mph REAL, ago_ms INT, tl TEXT,
-  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, fp TEXT, apch INT, hidden INT, raw TEXT);
+  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, joined TEXT, fp TEXT, apch INT, hidden INT, raw TEXT);
 CREATE INDEX IF NOT EXISTS lines_mac ON lines(mac);
 CREATE INDEX IF NOT EXISTS lines_mark ON lines(mark_id);
 CREATE INDEX IF NOT EXISTS lines_kind ON lines(kind, tier);
 CREATE INDEX IF NOT EXISTS marks_saw ON marks(saw);
-CREATE INDEX IF NOT EXISTS lines_mark ON lines(mark_id);
 CREATE TABLE IF NOT EXISTS notes(drive INT, mark INT, saw TEXT, text TEXT, raw TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS alerts(
   id INTEGER PRIMARY KEY, drive INT, up INT, time TEXT, tier TEXT, src TEXT, mac TEXT,
@@ -179,6 +178,21 @@ def dist_m(a_lat, a_lon, b_lat, b_lon):
     return 2 * r * math.asin(math.sqrt(min(1.0, max(0.0, h))))
 
 
+def _span_m(pts, need_m):
+    """Longest distance between any two of pts [(lat, lon, ...)], or 0 when it
+    is certainly under need_m. Same answer as checking every pair, but the
+    bounding box rules most devices out at once (the farthest pair can't be
+    longer than the box's diagonal; 5% margin for the earth's curve)."""
+    uniq = list({(p[0], p[1]) for p in pts})
+    if len(uniq) < 2:
+        return 0
+    lats = [p[0] for p in uniq]
+    lons = [p[1] for p in uniq]
+    if dist_m(min(lats), min(lons), max(lats), max(lons)) * 1.05 < need_m:
+        return 0
+    return max(dist_m(a[0], a[1], b[0], b[1]) for i, a in enumerate(uniq) for b in uniq[i + 1:])
+
+
 class Store:
     def __init__(self, data_dir, vendors, log=print):
         self.data = data_dir
@@ -255,14 +269,15 @@ class Store:
                     c.executemany(
                         "INSERT INTO lines(mark_id,kind,mac,rssi,best,ch,ssid,name,cid,svc,wps,vie,frames,peer,"
                         "secs,first_ms,addr,adv,alerted,tier,src,label,why,at_lat,at_lon,at_mph,ago_ms,tl,"
-                        "from_lat,from_lon,to_lat,to_lon,probes,fp,apch,hidden,raw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "from_lat,from_lon,to_lat,to_lon,probes,joined,fp,apch,hidden,raw) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         [(mid, l["kind"], l["mac"], l["rssi"], l["best"], l["ch"], l["ssid"], l["name"],
                           l["cid"], l["svc"], l["wps"], l["vie"], l["frames"], l["peer"], l["secs"],
                           l["first_ms"], l["addr"], l["adv"], l["alerted"], l["tier"], l["src"], l["label"],
                           l["why"], l["at_lat"], l["at_lon"], l["at_mph"], l["ago_ms"],
                           json.dumps(l["tl"]) if l["tl"] else None, *l["from"], *l["to"],
-                          "|".join(l["probes"]) if l["probes"] else None, l["fp"], l["apch"],
+                          "|".join(l["probes"]) if l["probes"] else None,
+                          "|".join(l["joined"]) if l["joined"] else None, l["fp"], l["apch"],
                           int(l["hidden"]), l["raw"])
                          for l in m["lines"]])
                 c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw) VALUES(?,?,?,?,?)",
@@ -339,13 +354,13 @@ class Store:
             for r in c.execute("SELECT drive, header FROM marks"):
                 d = logparse.kv(r["header"] or "")
                 e = per.setdefault(r["drive"], {"drive": r["drive"], "drops": 0, "ble_drops": 0, "obs_dropped": 0,
-                                                "ie_over": 0, "evicted": 0, "queues": {}, "health": False,
+                                                "phone_shed": 0, "ie_over": 0, "evicted": 0, "queues": {}, "health": False,
                                                 "ble": None, "ble_ext": 0, "ble_coded": 0})
                 if d.get("ble"):                 # newer firmware: was Bluetooth running at all?
                     e["health"] = True
                     if e["ble"] != "off":        # any mark with it off flags the drive
                         e["ble"] = d["ble"]
-                for k in ("drops", "ble_drops", "obs_dropped", "ie_over", "evicted", "ble_ext", "ble_coded"):
+                for k in ("drops", "ble_drops", "obs_dropped", "phone_shed", "ie_over", "evicted", "ble_ext", "ble_coded"):
                     try:
                         e[k] = max(e[k], int(d.get(k, 0)))
                     except ValueError:
@@ -587,7 +602,7 @@ class Store:
                 by_drive.setdefault(d, []).append((la, lo, t))
             with_you = []
             for d, q in by_drive.items():
-                span = max((dist_m(a[0], a[1], b[0], b[1]) for a in q for b in q), default=0)
+                span = _span_m(q, with_you_m)
                 if span >= with_you_m:
                     with_you.append({"drive": d, "km": round(span / 1000, 1)})
             i = info.get(mac, {})
@@ -727,20 +742,22 @@ class Store:
             base = set(snaps) - police - during
             feats = {}   # (type, value) -> {"police": set(mark ids), "base": set(mark ids), "ex": [...], "caught": bool}
             for l in c.execute("SELECT mark_id, kind, mac, rssi, ssid, name, cid, adv, wps, vie, frames, probes, "
-                               "fp, alerted FROM lines WHERE kind IN ('WIFI','BLE')"):
+                               "joined, fp, alerted FROM lines WHERE kind IN ('WIFI','BLE')"):
                 mid = l["mark_id"]
                 if mid not in snaps or mid in during:
                     continue
                 keys = []
                 ssid, frames = l["ssid"], l["frames"] or ""
                 if l["kind"] == "WIFI":
+                    joined = set(l["joined"].split("|")) if l["joined"] else set()
                     if ssid and ("B" in frames or "R" in frames or "M" in frames):   # M: a device joining it
-                        keys.append(("Network name", ssid))
+                        joined.add(ssid)
+                    keys += [("Network name", x) for x in joined]
                     searched = set(l["probes"].split("|")) if l["probes"] else set()
                     if ssid and frames.replace("D", "").replace("M", "") == "P":
                         searched.add(ssid)
                     keys += [("Searched-for name", x) for x in searched]
-                    for nm in ([ssid] if ssid else []) + list(searched):
+                    for nm in ({ssid} if ssid else set()) | searched | joined:
                         pat = name_pattern(nm)
                         if pat:
                             keys.append(("Name pattern", pat))

@@ -1033,6 +1033,8 @@ struct Observation {
   uint8_t  detail[OBS_DETAIL_LEN];   // BLE: raw advert. Wi-Fi: WPS text, NUL-terminated
   uint32_t fp;             // Wi-Fi: layout fingerprint of its beacon / probe (0 = none)
   bool     phone;          // BLE: phone/earbud/tracker-type advert (in marks, not in samples)
+  bool     hidden;         // Wi-Fi: beacon / probe answer of a hidden network
+  uint8_t  apChannel;      // Wi-Fi: channel it says it is on (DS element), 0 = not given
 };
 
 struct RecentEntry {
@@ -1060,6 +1062,8 @@ struct RecentEntry {
   uint32_t markedAt;       // when it was last written
   uint32_t fp;             // Wi-Fi: layout fingerprint (see obsExtractIeDetail), 0 = none
   bool     phone;          // BLE: phone-type advert: written in marks, left out of samples
+  bool     hidden;         // Wi-Fi: a hidden network's beacon / probe answer
+  uint8_t  apChannel;      // Wi-Fi: its own channel (DS element) - vs ch= the board was tuned to
 };
 
 // Small always-in-RAM companion of recentTable[], one per slot, holding
@@ -1082,6 +1086,8 @@ struct ObsThrottle {
 struct IeParseResult {
   char             ssid[AIRWATCH_MAX_SSID_LEN + 1];
   uint8_t          ssidLen;
+  bool             hiddenSsid;      // name present but all zero bytes (a hidden network)
+  uint8_t          dsChannel;       // channel the sender says it is on (DS element), 0 = none
   bool             ssidIeSeen;
   bool             wildcardSsid;
   const WPSTarget* wpsMatch;
@@ -1384,6 +1390,7 @@ volatile uint8_t  homeBestBssid[6] = {};
 volatile uint8_t  homeBestChannel  = 0;
 volatile int8_t   homeBestRssi     = -127;
 volatile uint32_t homeBestAt       = 0;
+portMUX_TYPE      homeBestMux      = portMUX_INITIALIZER_UNLOCKED;   // the four above change together
 bool     maintFastJoin             = false; // this join went straight to homeBestBssid
 // Arrival timing (sent to the receiver as kind=arrival): where the time goes.
 uint32_t arrivalHeardAt            = 0;     // home Wi-Fi first heard in this streak
@@ -1874,10 +1881,18 @@ static const MacPrefixTarget* matchDerivedApPrefix(const uint8_t mac[6], size_t*
   if (!mac || isGroupMac(mac) || (mac[0] & 0x03) != 0x02) return nullptr;
   uint8_t base[6];
   memcpy(base, mac, 6);
-  base[0] = 0x00;
   size_t idx = 0;
+  // Most makers just set the "locally administered" bit on their own prefix
+  // (Peplink D4:13:F8 -> D6:13:F8, Sierra, Motorola Solutions...): clear it.
+  base[0] = static_cast<uint8_t>(mac[0] & ~0x02);
   const MacPrefixTarget* t = matchEligiblePrefixMac(base, &idx);
-  if (!t || t->category != CAT_LOW_CONF || t->prefixBits != 24) return nullptr;
+  if (!t || t->category != CAT_LOW_CONF || t->prefixBits != 24) {
+    // Cradlepoint (00:30:44) also sets other bits of the first byte
+    // (02:/06:30:44:..): try its first byte as 00.
+    base[0] = 0x00;
+    t = matchEligiblePrefixMac(base, &idx);
+    if (!t || t->category != CAT_LOW_CONF || t->prefixBits != 24) return nullptr;
+  }
   if (matchedIndex) *matchedIndex = idx;
   return t;
 }
@@ -1944,9 +1959,11 @@ static bool matchIgnoredSSID(const char* ssidIn) {
   char ssid[AIRWATCH_MAX_SSID_LEN + 1];
   strncpy(ssid, ssidIn, sizeof(ssid) - 1);
   ssid[sizeof(ssid) - 1] = '\0';
-  for (const char* x : ignoredSsidExceptions) {
-    const size_t n = strlen(x);
-    for (char* hit = strstr(ssid, x); hit; hit = strstr(hit + n, x)) memset(hit, ' ', n);
+  if (strstr(ssid, "FIRE")) {          // every exception contains FIRE: skip the rest otherwise
+    for (const char* x : ignoredSsidExceptions) {
+      const size_t n = strlen(x);
+      for (char* hit = strstr(ssid, x); hit; hit = strstr(hit + n, x)) memset(hit, ' ', n);
+    }
   }
 
   for (size_t i = 0; i < NUM_IGNORED_SSID_TARGETS; ++i) {
@@ -2035,11 +2052,19 @@ static void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseResult& ou
       out.ssidIeSeen = true;
       out.wildcardSsid = (tagLen == 0);
       if (tagLen > 0) {
-        const size_t copyLen = (tagLen > AIRWATCH_MAX_SSID_LEN) ? AIRWATCH_MAX_SSID_LEN : tagLen;
-        memcpy(out.ssid, tagPayload, copyLen);
-        out.ssid[copyLen] = '\0';
-        out.ssidLen = static_cast<uint8_t>(copyLen);
+        bool allZero = true;
+        for (uint8_t k = 0; k < tagLen && allZero; ++k) allZero = (tagPayload[k] == 0);
+        if (allZero) {
+          out.hiddenSsid = true;          // "hidden": length kept, name blanked - no name to match
+        } else {
+          const size_t copyLen = (tagLen > AIRWATCH_MAX_SSID_LEN) ? AIRWATCH_MAX_SSID_LEN : tagLen;
+          memcpy(out.ssid, tagPayload, copyLen);
+          out.ssid[copyLen] = '\0';
+          out.ssidLen = static_cast<uint8_t>(copyLen);
+        }
       }
+    } else if (tagId == 3 && tagLen >= 1) {
+      out.dsChannel = tagPayload[0];
     } else if (tagId == 221 && tagLen >= 4) {
       const uint32_t vendorOui = (static_cast<uint32_t>(tagPayload[0]) << 16) |
                                  (static_cast<uint32_t>(tagPayload[1]) << 8)  |
@@ -2945,6 +2970,12 @@ static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len) {
     if (offset + 2 + tagLen > len) break;
     const uint8_t* p = ies + offset + 2;
 
+    if (tagId == 3 && tagLen >= 1) o.apChannel = p[0];   // the channel it says it is on
+    if (tagId == 0 && (o.kind & (OBS_BEACON | OBS_PROBE_RESP))) {
+      bool allZero = true;
+      for (uint8_t k = 0; k < tagLen && allZero; ++k) allZero = (p[k] == 0);
+      if (allZero) o.hidden = true;                   // empty or all-zero name: hidden network
+    }
     if (tagId != 5) {                                  // not the TIM
       fpMix(fp, tagId);
       fpAny = true;
@@ -3102,6 +3133,8 @@ static void recentNote(const Observation& o, uint32_t now) {
   if (o.ouiCount) { memcpy(e->ouis, o.ouis, sizeof(e->ouis)); e->ouiCount = o.ouiCount; }
   if (o.fp) e->fp = o.fp;
   e->phone = o.phone;
+  if (o.hidden) e->hidden = true;
+  if (o.apChannel) e->apChannel = o.apChannel;
   if (o.kind & (OBS_BLE | OBS_BLE_PUBLIC)) {
     // keep the fullest advert seen (a device may alternate short and long ones)
     if (o.detailLen >= e->detailLen && o.detailLen > 0) {
@@ -3537,6 +3570,8 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
         }
       }
       if (r.fp) f.printf(" fp=%08lX", static_cast<unsigned long>(r.fp));
+      if (r.apChannel) f.printf(" apch=%u", static_cast<unsigned>(r.apChannel));   // its own channel
+      if (r.hidden) f.print(" hidden=yes");
     }
 
     for (size_t k = 0; k < DEVICE_CACHE_SIZE; ++k) {      // did the detector already know it?
@@ -3928,12 +3963,19 @@ void wifi_promiscuous_handler(void* buf, wifi_promiscuous_pkt_type_t type) {
        matchDerivedApPrefix(header.addr2));
 
   if (type == WIFI_PKT_MGMT) {
+    // Association (0x00) / reassociation (0x02) requests: a device joining a
+    // network names it in the clear - even a hidden one - like a probe does.
     const bool needsIePayload = (header.subtype == 0x04 ||
                                  header.subtype == 0x05 ||
-                                 header.subtype == 0x08);
+                                 header.subtype == 0x08 ||
+                                 header.subtype == 0x00 ||
+                                 header.subtype == 0x02);
 
     if (needsIePayload) {
-      const size_t offset = (header.subtype == 0x04) ? 24 : 36;
+      const size_t offset = (header.subtype == 0x04) ? 24       // probe request: elements at once
+                          : (header.subtype == 0x00) ? 28       // + capability, listen interval
+                          : (header.subtype == 0x02) ? 34       // + current AP address
+                          : 36;                                 // beacon / probe response
       if (sigLen < offset) return;
 
       const size_t avail  = static_cast<size_t>(sigLen) - offset;
@@ -3965,12 +4007,14 @@ void wifi_promiscuous_handler(void* buf, wifi_promiscuous_pkt_type_t type) {
           // The hop channel can hear a neighbour channel faintly, but the
           // strongest copy is on the real one (and the join falls back anyway).
           const uint32_t t = millis();
+          portENTER_CRITICAL(&homeBestMux);
           if (header.rssi > homeBestRssi || (t - homeBestAt) > 5000UL) {
             memcpy(const_cast<uint8_t*>(homeBestBssid), header.addr2, 6);
             homeBestChannel = header.channel;
             homeBestRssi    = header.rssi;
             homeBestAt      = t;
           }
+          portEXIT_CRITICAL(&homeBestMux);
         }
       }
 #endif
@@ -4183,8 +4227,9 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         s.reasons |= REASON_SSID_LOW;
         considerLabel(s, ssidMatch->label, LABEL_RANK_LOW_NAME);   // "GRTC/Henrico unit" beats "Cradlepoint GW"
       }
-      if (event.frameType == WIFI_PKT_MGMT && event.subtype == 0x04) {
-        s.reasons |= REASON_DIRECTED_PROBE;   // a client asking for a target network
+      if (event.frameType == WIFI_PKT_MGMT &&
+          (event.subtype == 0x04 || event.subtype == 0x00 || event.subtype == 0x02)) {
+        s.reasons |= REASON_DIRECTED_PROBE;   // a client asking for (or joining) a target network
       }
     }
     if (wpsMatch) {
@@ -6082,13 +6127,17 @@ static void maintEnter(uint32_t now, const char* why) {
   }
 #endif
   uint8_t bssid[6];
+  portENTER_CRITICAL(&homeBestMux);
   memcpy(bssid, const_cast<const uint8_t*>(homeBestBssid), 6);
   const uint8_t ch = homeBestChannel;
-  maintFastJoin = (ch >= 1 && ch <= 14 && (millis() - homeBestAt) < 10000UL);
+  const uint32_t bestAt = homeBestAt;
+  const int8_t bestRssi = homeBestRssi;
+  portEXIT_CRITICAL(&homeBestMux);
+  maintFastJoin = (ch >= 1 && ch <= 14 && (millis() - bestAt) < 10000UL);
   if (maintFastJoin) {
     Console.printf("[HOME] fast join: %02X:%02X:%02X:%02X:%02X:%02X on channel %u (%d dBm)\n",
                    bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5],
-                   static_cast<unsigned>(ch), static_cast<int>(homeBestRssi));
+                   static_cast<unsigned>(ch), static_cast<int>(bestRssi));
     WiFi.begin(HOME_WIFI_SSID, HOME_WIFI_PASSWORD, ch, bssid);
   } else {
     WiFi.begin(HOME_WIFI_SSID, HOME_WIFI_PASSWORD);

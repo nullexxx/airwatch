@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -29,8 +29,11 @@ CREATE TABLE IF NOT EXISTS lines(
   ssid TEXT, name TEXT, cid TEXT, svc TEXT, wps TEXT, vie TEXT, frames TEXT, peer TEXT,
   secs INT, first_ms INT, addr TEXT, adv TEXT, alerted TEXT, tier TEXT, src TEXT, label TEXT,
   why TEXT, at_lat REAL, at_lon REAL, at_mph REAL, ago_ms INT, tl TEXT,
-  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, fp TEXT, raw TEXT);
+  from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, probes TEXT, fp TEXT, apch INT, hidden INT, raw TEXT);
 CREATE INDEX IF NOT EXISTS lines_mac ON lines(mac);
+CREATE INDEX IF NOT EXISTS lines_mark ON lines(mark_id);
+CREATE INDEX IF NOT EXISTS lines_kind ON lines(kind, tier);
+CREATE INDEX IF NOT EXISTS marks_saw ON marks(saw);
 CREATE INDEX IF NOT EXISTS lines_mark ON lines(mark_id);
 CREATE TABLE IF NOT EXISTS notes(drive INT, mark INT, saw TEXT, text TEXT, raw TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS alerts(
@@ -40,6 +43,8 @@ CREATE TABLE IF NOT EXISTS alerts(
   from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, moved INT, cluster INT, raw TEXT,
   UNIQUE(drive, up, mac));
 CREATE INDEX IF NOT EXISTS alerts_mac ON alerts(mac);
+CREATE INDEX IF NOT EXISTS alerts_drive ON alerts(drive);
+CREATE INDEX IF NOT EXISTS alerts_tier ON alerts(tier);
 """
 
 KINDS = {("POLICE", "DURING_ALERT"): "hit", ("POLICE", "NO_ALERT"): "miss",
@@ -250,14 +255,15 @@ class Store:
                     c.executemany(
                         "INSERT INTO lines(mark_id,kind,mac,rssi,best,ch,ssid,name,cid,svc,wps,vie,frames,peer,"
                         "secs,first_ms,addr,adv,alerted,tier,src,label,why,at_lat,at_lon,at_mph,ago_ms,tl,"
-                        "from_lat,from_lon,to_lat,to_lon,probes,fp,raw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "from_lat,from_lon,to_lat,to_lon,probes,fp,apch,hidden,raw) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         [(mid, l["kind"], l["mac"], l["rssi"], l["best"], l["ch"], l["ssid"], l["name"],
                           l["cid"], l["svc"], l["wps"], l["vie"], l["frames"], l["peer"], l["secs"],
                           l["first_ms"], l["addr"], l["adv"], l["alerted"], l["tier"], l["src"], l["label"],
                           l["why"], l["at_lat"], l["at_lon"], l["at_mph"], l["ago_ms"],
                           json.dumps(l["tl"]) if l["tl"] else None, *l["from"], *l["to"],
-                          "|".join(l["probes"]) if l["probes"] else None, l["fp"], l["raw"])
+                          "|".join(l["probes"]) if l["probes"] else None, l["fp"], l["apch"],
+                          int(l["hidden"]), l["raw"])
                          for l in m["lines"]])
                 c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw) VALUES(?,?,?,?,?)",
                               [(n["drive"], n["mark"], n["saw"], n["text"], n["raw"]) for n in notes])
@@ -631,6 +637,20 @@ class Store:
                             "lead": m["lead"], "alerting": m["alerting"], "candidates": cand[:25]})
             return {"sightings": out, "total_marks": total}
 
+    def channels(self):
+        """Wi-Fi channels heard: for devices that say which channel they are on
+        (apch=), how many, and how many were caught while the board was tuned
+        to a different channel (off-centre). Decides the channel plan from data."""
+        out = {}
+        with self.db() as c:
+            for r in c.execute("SELECT apch, ch, mac FROM lines WHERE kind = 'WIFI' AND apch IS NOT NULL"):
+                e = out.setdefault(r["apch"], {"channel": r["apch"], "macs": set(), "off": set()})
+                e["macs"].add(r["mac"])
+                if r["ch"] is not None and r["ch"] != r["apch"]:
+                    e["off"].add(r["mac"])
+        return [{"channel": k, "devices": len(v["macs"]), "off_centre": len(v["off"])}
+                for k, v in sorted(out.items()) if 1 <= k <= 14]
+
     def scorecard(self):
         """Per signature label: how often it alerted, and how its alerts lined up
         with what you marked. For keeping, demoting or deleting signatures."""
@@ -709,7 +729,7 @@ class Store:
                 keys = []
                 ssid, frames = l["ssid"], l["frames"] or ""
                 if l["kind"] == "WIFI":
-                    if ssid and ("B" in frames or "R" in frames):
+                    if ssid and ("B" in frames or "R" in frames or "M" in frames):   # M: a device joining it
                         keys.append(("Network name", ssid))
                     searched = set(l["probes"].split("|")) if l["probes"] else set()
                     if ssid and frames.replace("D", "").replace("M", "") == "P":

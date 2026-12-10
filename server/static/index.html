@@ -103,7 +103,7 @@ $("#nav").onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
 
 const LOADERS={
 async overview(){
-  const [s,dr,fw,rs,ar]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets"),get("api/arrivals")]),k=s.by_kind||{};
+  const [s,dr,fw,rs,ar,chs]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets"),get("api/arrivals"),get("api/channels")]),k=s.by_kind||{};
   const sec=ms=>ms==null?"":(ms/1000).toFixed(1)+" s";
   const cur=fw.current,b=fw.builder,bd=fw.board;
   $("#overview").innerHTML=`<div class="stats">
@@ -145,7 +145,13 @@ async overview(){
    ${dr.length?`<div class="scroll"><table><thead><tr><th>Drive</th><th>Target Wi-Fi</th><th>Target Bluetooth</th><th>Background</th><th>Cut off</th><th>Fullest queue</th><th>Pushed out</th></tr></thead><tbody>
    ${dr.map(d=>`<tr><td>${d.drive}</td><td class="${d.drops?"t-HIGH":""}">${d.drops}</td><td class="${d.ble_drops?"t-HIGH":""}">${d.ble_drops}</td><td>${d.obs_dropped}</td>
     <td>${d.ie_over||""}</td><td class="${d.queue_full?"t-HIGH":""}">${esc(d.queue_peak||"")}</td><td class="${d.evicted?"t-LOW":""}">${d.evicted||""}</td></tr>`).join("")}</tbody></table></div>`
-   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}</div>`;
+   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}
+   <p class="msg" style="margin-top:12px"><b>Wi-Fi channels heard</b>: networks by the channel they say they're on, and how many were only caught while the board
+   listened on a neighbouring channel ("off-centre"). The board stops on 1, 3, 6, 9 and 11; many devices on 2, 4, 5, 7, 8 or 10 with few caught would say the plan misses them.</p>
+   ${chs.length?`<table><thead><tr><th>Channel</th>${chs.map(c=>`<th>${c.channel}</th>`).join("")}</tr></thead><tbody>
+    <tr><td class="msg">devices</td>${chs.map(c=>`<td>${c.devices}</td>`).join("")}</tr>
+    <tr><td class="msg">off-centre</td>${chs.map(c=>`<td>${c.off_centre}</td>`).join("")}</tr></tbody></table>`
+   :'<p class="msg">Nothing yet (recorded from this firmware version on).</p>'}</div>`;
 },
 async marks(){
   const ms=await get("api/marks");

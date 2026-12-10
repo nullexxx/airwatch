@@ -115,6 +115,7 @@ def parse_marks(text):
                 "tl": _timeline(d.get("tl")), "from": _latlon(d.get("from")), "to": _latlon(d.get("to")),
                 "probes": [x for x in (d.get("probes") or "").split("|") if x] or None,
                 "fp": (d.get("fp") or "").upper() or None,
+                "apch": _int(d.get("apch")), "hidden": d.get("hidden") == "yes",
                 "raw": line,
             })
     return marks, notes

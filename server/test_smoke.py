@@ -8,7 +8,7 @@ from vendors import Vendors
 
 MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 ie_over=3 q_ie=10/10 q_hdr=12/64 q_ble=2/24 evicted=0 phone_shed=4 ble=on ble_ext=5 ble_coded=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
 WIFI 00:30:44:12:34:56 frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 fp=1A2B3C4D apch=4 alerted=LOW
-WIFI 10:74:6F:00:00:01 frames=P ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt" joined="GRTC-Fleet"
+WIFI 10:74:6F:00:00:01 frames=PM ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt" joined="GRTC-Fleet"
 BLE  00:25:DF:00:00:02 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE07FF4C0012020003 alerted=QUIET
 ALERT 00:30:44:12:34:56 tier=LOW src=WIFI rssi=-59 ch=6 ago=1844ms seen=21 in_range_for=14s beeped=yes label="Cradlepoint GW" ssid="GRTC-MT Wifi" best=-55 at=40.64202,-75.49477 mph=32 tl=-80,,-60,-55 from=40.642,-75.495 to=40.6423,-75.4941 why=[PRF_LO|]
 #NOTE drive=7 mark=1 saw=POLICE text="patrol truck"
@@ -63,6 +63,13 @@ with tempfile.TemporaryDirectory() as d:
     assert not f[("Bluetooth maker data", "004C:1202")]["caught"]   # alerted=QUIET is not "caught"
     assert any(c["value"] == "govt" for c in s.finder()["candidates"])
     assert any(c["type"] == "Network name" and c["value"] == "GRTC-Fleet" for c in s.finder()["candidates"])
+    # newer firmware (phone_shed= in the header): joins only from joined=, so a
+    # probed name followed by an auth / deauth frame (M) is not a "Network name"
+    assert ("Network name", "GRTC-Radio") not in f and ("Searched-for name", "GRTC-Radio") in f
+    assert store.wifi_names("Old", "PM", "Old", None, False) == ({"Old"}, {"Old"})   # older logs: M still counts
+    assert store.wifi_names("Old", "PM", "Old", None, True) == (set(), {"Old"})
+    assert store.wifi_names("Net", "M", None, "Net", True) == ({"Net"}, set())
+    assert store.wifi_names("AP", "BR", None, None, True) == ({"AP"}, set())
 
 # The firmware endpoint, over real HTTP: 404 before any build, the image to
 # an older board, 204 to a current one, 403 without the token.

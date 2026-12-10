@@ -178,6 +178,22 @@ def dist_m(a_lat, a_lon, b_lat, b_lon):
     return 2 * r * math.asin(math.sqrt(min(1.0, max(0.0, h))))
 
 
+def wifi_names(ssid, frames, probes, joined, logs_joins):
+    """Network names a Wi-Fi line shows the device joined / searched for.
+    logs_joins: the firmware writes joined= (mark header has phone_shed=), so
+    joins are taken from it alone. Older logs had no joined=: there a device
+    seen sending other management frames (M) is taken to have joined its
+    ssid=, which can also be just the last name it probed for."""
+    frames = frames or ""
+    names = set(joined.split("|")) if joined else set()
+    if ssid and ("B" in frames or "R" in frames or ("M" in frames and not logs_joins)):
+        names.add(ssid)
+    searched = set(probes.split("|")) if probes else set()
+    if ssid and frames.replace("D", "").replace("M", "") == "P":
+        searched.add(ssid)
+    return names, searched
+
+
 def _span_m(pts, need_m):
     """Longest distance between any two of pts [(lat, lon, ...)], or 0 when it
     is certainly under need_m. Same answer as checking every pair, but the
@@ -740,6 +756,7 @@ class Store:
             # the baseline: they would count the alerting device against itself.
             during = {i for i, m in snaps.items() if m["saw"] == "AUTO" and m["type"] == "DURING_ALERT"}
             base = set(snaps) - police - during
+            logs_joins = {i for i, m in snaps.items() if "phone_shed=" in (m["header"] or "")}
             feats = {}   # (type, value) -> {"police": set(mark ids), "base": set(mark ids), "ex": [...], "caught": bool}
             for l in c.execute("SELECT mark_id, kind, mac, rssi, ssid, name, cid, adv, wps, vie, frames, probes, "
                                "joined, fp, alerted FROM lines WHERE kind IN ('WIFI','BLE')"):
@@ -749,13 +766,8 @@ class Store:
                 keys = []
                 ssid, frames = l["ssid"], l["frames"] or ""
                 if l["kind"] == "WIFI":
-                    joined = set(l["joined"].split("|")) if l["joined"] else set()
-                    if ssid and ("B" in frames or "R" in frames or "M" in frames):   # M: a device joining it
-                        joined.add(ssid)
+                    joined, searched = wifi_names(ssid, frames, l["probes"], l["joined"], mid in logs_joins)
                     keys += [("Network name", x) for x in joined]
-                    searched = set(l["probes"].split("|")) if l["probes"] else set()
-                    if ssid and frames.replace("D", "").replace("M", "") == "P":
-                        searched.add(ssid)
                     keys += [("Searched-for name", x) for x in searched]
                     for nm in ({ssid} if ssid else set()) | searched | joined:
                         pat = name_pattern(nm)

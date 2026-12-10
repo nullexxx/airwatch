@@ -2999,7 +2999,24 @@ static void obsAppendWpsText(Observation& o, const uint8_t* src, size_t len, siz
 // out so a device's beacons and probe answers agree.
 static inline void fpMix(uint32_t& h, uint8_t b) { h = (h ^ b) * 16777619UL; }
 
+// True if the elements in ies[0..len) end exactly at len (no element runs over).
+static bool ieWalkExact(const uint8_t* ies, size_t len) {
+  size_t offset = 0;
+  while (offset + 2 <= len) {
+    const size_t next = offset + 2 + ies[offset + 1];
+    if (next > len) return false;
+    offset = next;
+  }
+  return offset == len;
+}
+
 static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len) {
+  // The capture ends with the frame's 4-byte checksum (FCS; ESP-IDF counts it
+  // in sig_len). Since core 3.3.13 those bytes often start 00 00, which read as
+  // one more, empty network-name element: every such beacon was flagged
+  // hidden=yes and its fp= changed (drive 191). Leave them out whenever the
+  // elements end exactly before them.
+  if (len >= 4 && ieWalkExact(ies, len - 4)) len -= 4;
   size_t offset = 0;
   uint32_t fp = 2166136261UL;
   bool fpAny = false;
@@ -3010,7 +3027,8 @@ static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len) {
     const uint8_t* p = ies + offset + 2;
 
     if (tagId == 3 && tagLen >= 1) o.apChannel = p[0];   // the channel it says it is on
-    if (tagId == 0 && (o.kind & (OBS_BEACON | OBS_PROBE_RESP))) {
+    // The network name is always the first element; only it says "hidden".
+    if (tagId == 0 && offset == 0 && (o.kind & (OBS_BEACON | OBS_PROBE_RESP))) {
       bool allZero = true;
       for (uint8_t k = 0; k < tagLen && allZero; ++k) allZero = (p[k] == 0);
       if (allZero) o.hidden = true;                   // empty or all-zero name: hidden network
@@ -3582,7 +3600,7 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
            static_cast<unsigned>(headerQueueWatermarkBoot), static_cast<unsigned>(HEADER_QUEUE_SIZE),
            static_cast<unsigned>(bleQueueWatermarkBoot), static_cast<unsigned>(BLE_QUEUE_SIZE),
            static_cast<unsigned long>(cacheEvictions));
-  f.printf(" phone_shed=%lu", static_cast<unsigned long>(phoneShed));
+  f.printf(" phone_shed=%lu build=%s", static_cast<unsigned long>(phoneShed), AIRWATCH_BUILD);
   // Bluetooth running at all (a failed start is otherwise silent), and BLE 5
   // extended / long-range adverts heard since power-on.
   f.printf(" ble=%s ble_ext=%lu ble_coded=%lu", bleReady ? (bleCodedOn ? "on+coded" : "on") : "off",

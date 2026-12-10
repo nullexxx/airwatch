@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -178,6 +178,14 @@ def dist_m(a_lat, a_lon, b_lat, b_lon):
     return 2 * r * math.asin(math.sqrt(min(1.0, max(0.0, h))))
 
 
+def bad_ie_trailer(header):
+    """Firmware 9f22757..511422c (core 3.3.13, before build= was in the header)
+    read the frame checksum as an empty network name: its hidden= is mostly
+    wrong and fp= often differs from the same router's real fingerprint. The
+    raw lines are kept as they are; the index leaves those two fields out."""
+    return "phone_shed=" in (header or "") and "build=" not in (header or "")
+
+
 def wifi_names(ssid, frames, probes, joined, logs_joins):
     """Network names a Wi-Fi line shows the device joined / searched for.
     logs_joins: the firmware writes joined= (mark header has phone_shed=), so
@@ -282,6 +290,7 @@ class Store:
                     if cur.rowcount == 0:      # same mark uploaded twice
                         continue
                     mid = cur.lastrowid
+                    bad_ie = bad_ie_trailer(m["header"])
                     c.executemany(
                         "INSERT INTO lines(mark_id,kind,mac,rssi,best,ch,ssid,name,cid,svc,wps,vie,frames,peer,"
                         "secs,first_ms,addr,adv,alerted,tier,src,label,why,at_lat,at_lon,at_mph,ago_ms,tl,"
@@ -293,8 +302,9 @@ class Store:
                           l["why"], l["at_lat"], l["at_lon"], l["at_mph"], l["ago_ms"],
                           json.dumps(l["tl"]) if l["tl"] else None, *l["from"], *l["to"],
                           "|".join(l["probes"]) if l["probes"] else None,
-                          "|".join(l["joined"]) if l["joined"] else None, l["fp"], l["apch"],
-                          int(l["hidden"]), l["raw"])
+                          "|".join(l["joined"]) if l["joined"] else None,
+                          None if bad_ie else l["fp"], l["apch"],
+                          0 if bad_ie else int(l["hidden"]), l["raw"])
                          for l in m["lines"]])
                 c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw) VALUES(?,?,?,?,?)",
                               [(n["drive"], n["mark"], n["saw"], n["text"], n["raw"]) for n in notes])
@@ -877,6 +887,9 @@ class Store:
                                "ORDER BY time, drive, mark", drives):
                 eff = saw.get((m["drive"], m["mark"]))
                 out.append(m["header"] + (f"   # corrected: saw={eff}" if eff and eff != m["saw"] else ""))
+                if bad_ie_trailer(m["header"]):
+                    out.append("# NOTE: hidden= and fp= on this mark are unreliable (firmware bug: the frame checksum was "
+                               "read as an empty network name; fixed in builds that write build= in the header)")
                 for l in c.execute("SELECT raw, mac, cid FROM lines WHERE mark_id=? ORDER BY id", (m["id"],)):
                     v = self.vendor(l["mac"], l["cid"])
                     out.append(l["raw"] + (f"   # vendor: {v}" if v and v != "(random)" else ""))

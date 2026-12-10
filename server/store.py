@@ -889,4 +889,22 @@ class Store:
                 for a in alerts:
                     v = self.vendor(a["mac"])
                     out.append(a["raw"] + (f"   # vendor: {v}" if v and v != "(random)" else ""))
+        # Home Wi-Fi, arrivals and restarts of these drives and the few boots after
+        # them (each restart - a sync, a crash, a power cycle - is a new drive number).
+        lo, hi = drives[0], drives[-1] + 5
+        extra = []
+        for kind, title in (("homelog", "home Wi-Fi log (why it joined / waited / left)"),
+                            ("arrival", "arrivals home (timing)"), ("resets", "crashes / power dips")):
+            rows = []
+            for day in sorted(d for d in os.listdir(self.data) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)):
+                for fn in sorted(os.listdir(os.path.join(self.data, day))):
+                    if fn.endswith(f"_{kind}.log"):
+                        with open(os.path.join(self.data, day, fn), encoding="utf-8", errors="replace") as f:
+                            for line in f.read().splitlines():
+                                m = re.match(r"drive=(\d+)", line)
+                                if m and lo <= int(m.group(1)) <= hi and line not in rows:
+                                    rows.append(line)
+            if rows:
+                extra += ["", f"# ---- {title} ----"] + rows
+        out += extra
         return "\n".join(out) + "\n"

@@ -520,6 +520,7 @@ constexpr size_t   JOURNAL_FILE_MAX           = 128 * 1024;
 #define ALERTS_PENDING_PATH     "/alerts.pending"
 #define SAMPLES_PENDING_PATH    "/samples.pending"
 #define RESETS_PENDING_PATH     "/resets.pending"
+#define HOME_LOG_PENDING_PATH   "/home.pending"
 
 // --- Home Wi-Fi maintenance mode (see header) ---
 constexpr uint32_t HOME_SETTLE_MS             = 3000;    // home heard this long before joining
@@ -548,6 +549,7 @@ constexpr uint32_t HOME_LEARN_MS              = 15000;   // joined + GPS stopped
 constexpr uint32_t HOME_MOVE_MS               = 300000;  // ... this long somewhere else entirely: you moved
 constexpr int8_t   HOME_JOIN_RSSI             = -78;     // start joining at this or better (not from the street) ...
 constexpr uint32_t HOME_JOIN_ANYWAY_MS        = 30000;   // ... or once stopped, or after hearing it this long
+constexpr uint32_t HOME_NEAR_STOPPED_MS       = 10000;   // 75-150 m from the home spot: join once stopped this long
 constexpr uint32_t MAINT_PARKED_RETRY_MS      = 10000;   // parked with no link: try to reconnect this often
 constexpr uint32_t MAINT_PARKED_GIVEUP_MS     = 60000;   // ... for this long, then back off and retry later    // GPS: slower than this = stopped (alerts do not delay home mode)
 constexpr uint32_t ROAD_WINDOW_MS             = 15000;   // road access: hold the button within this of power-up
@@ -563,6 +565,8 @@ constexpr char     DEVICE_HOSTNAME[]          = "airwatch";
 constexpr int HOME_WEAK_RSSI = -67;
 #define WEB_TX_POWER_ROAD  WIFI_POWER_7dBm
 #define RESET_LOG_PATH     "/resets.log"
+#define HOME_LOG_PATH      "/home.log"      // why it joined / waited / left at home (uploaded as kind=homelog)
+constexpr size_t   HOME_LOG_MAX               = 8 * 1024;
 constexpr size_t   RESET_LOG_MAX              = 8 * 1024;
 
 constexpr int RSSI_LED_MIN                    = -95;
@@ -1458,6 +1462,10 @@ constexpr uint32_t WEB_ACTIVE_MAGIC = 0x3EBACE00UL;
 char     lastResetText[200]        = "";
 bool     lastResetBad              = false;   // crash, freeze or brownout
 bool     crashedInWeb              = false;   // ...while the web page was up
+bool     homeNoTxBoost             = false;   // browned out while joining: no extra transmit power this time
+char     arrivalArea[8]            = "";      // where the board was when it started joining (GPS)
+int      arrivalHomeM              = -1;      // ...metres from the home spot, -1 = unknown
+uint32_t homeHeardAt               = 0;       // home Wi-Fi last heard while listening (0 = not yet)
 constexpr size_t HOME_BSSID_MAX     = 8;
 uint8_t  homeBssidList[HOME_BSSID_MAX][6];      // HOME_WIFI_BSSID, parsed once in setup()
 uint8_t  homeBssidCount            = 0;
@@ -3328,6 +3336,45 @@ static void homePosLearn(uint32_t now) {
     homePosSave(homeLat + (lat - homeLat) * 0.2f, homeLon + (lon - homeLon) * 0.2f, "refined");
   }
 }
+
+// Home log: one line per decision about the home Wi-Fi (joining, why it is
+// waiting, leaving, locks), kept on the board across power cuts and sent on
+// the next arrival (Overview, "Home Wi-Fi log"), so a missed sync can be
+// traced afterwards. Also printed on the serial console.
+static void homeLog(uint32_t now, const char* fmt, ...) {
+  char msg[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+  Console.printf("[HOME] %s\n", msg);
+#if ENABLE_MARK_LOG
+  if (!markLogReady) return;
+  File f = LittleFS.open(HOME_LOG_PATH, FILE_READ);
+  const size_t size = f ? f.size() : 0;
+  if (f) f.close();
+  if (size > HOME_LOG_MAX) LittleFS.remove(HOME_LOG_PATH);
+  f = LittleFS.open(HOME_LOG_PATH, FILE_APPEND);
+  if (!f) return;
+  char when[24] = "";
+  if (clockValid()) isoTime(when, sizeof(when), time(nullptr));
+  f.printf("drive=%lu up=%lus%s%s", static_cast<unsigned long>(bootCount), static_cast<unsigned long>(now / 1000UL),
+           when[0] ? " time=" : "", when);
+  if (gpsFixFresh(now)) {
+    f.printf(" mph=%.0f", static_cast<double>(gps.speedMph));
+    if (homePosKnown)
+      f.printf(" home_m=%.0f", static_cast<double>(metersBetween(static_cast<float>(gps.lat),
+                                                                   static_cast<float>(gps.lon), homeLat, homeLon)));
+  } else {
+    f.print(" gps=nofix");
+  }
+  if (!homePosKnown) f.print(" home_spot=unknown");
+  if (homeHeardAt) f.printf(" wifi=%d heard=%lus_ago", static_cast<int>(homeBeaconRssi),
+                            static_cast<unsigned long>((now - homeHeardAt) / 1000UL));
+  f.printf(" \"%s\"\n", msg);
+  f.close();
+#endif
+}
 #endif
 
 // Road access offer: the first ROAD_WINDOW_MS after power-up only. Latched
@@ -3715,7 +3762,7 @@ static void eraseMarkLog() {
   LittleFS.remove(JOURNAL_OLD_PATH);
   LittleFS.remove(SAMPLES_PATH);
   for (const char* p : {MARKS_PENDING_PATH, ALERTS_PENDING_OLD_PATH, ALERTS_PENDING_PATH, SAMPLES_PENDING_PATH,
-                        RESETS_PENDING_PATH})
+                        RESETS_PENDING_PATH, HOME_LOG_PENDING_PATH})
     LittleFS.remove(p);   // copies left by a failed upload
   markLogRefreshUsage();
   Console.println(F("[LOG] mark log, alert journal and background samples erased"));
@@ -6146,6 +6193,9 @@ static void maintStartServices() {
 // RETRY (join failed): try again while parked, 20 s, 40 s, 80 s ... 5 min.
 static void maintExit(const char* why, uint8_t how) {
   Console.printf("[WEB] leaving web mode (%s), rebooting into listening\n", why);
+#if HOME_SYNC
+  if (!maintRoad) homeLog(millis(), "left: %s", why);
+#endif
   webActiveMagic = 0;
   maintLockMagic = (how == MAINT_EXIT_LOCK) ? MAINT_LOCK_MAGIC
                  : (how == MAINT_EXIT_LEAVE) ? MAINT_LEAVE_MAGIC : 0;
@@ -6194,7 +6244,17 @@ static void roadEnter(uint32_t now) {
 // detection, alerts and the mark button carry on.
 static void maintEnter(uint32_t now, const char* why) {
   loopWatchdog(LOOP_WDT_WEB_MS);         // uploads / updates can legitimately take a while
+#if HOME_SYNC
+  {
+    const HomeArea area = homeArea(now);
+    strncpy(arrivalArea, area == AREA_INSIDE ? "inside" : area == AREA_NEAR ? "near" : "nofix", sizeof(arrivalArea) - 1);
+    arrivalHomeM = (homePosKnown && gpsFixFresh(now))
+        ? static_cast<int>(metersBetween(static_cast<float>(gps.lat), static_cast<float>(gps.lon), homeLat, homeLon)) : -1;
+  }
+  homeLog(now, "joining \"%s\" (%s)", HOME_WIFI_SSID, why);
+#else
   Console.printf("[HOME] entering maintenance (%s): joining \"%s\"\n", why, HOME_WIFI_SSID);
+#endif
   webActiveMagic = WEB_ACTIVE_MAGIC;
   esp_wifi_set_promiscuous(false);
   WiFi.setHostname(DEVICE_HOSTNAME);
@@ -6489,6 +6549,7 @@ static void uploadOnArrival(uint32_t now) {
   // Crash / brownout history: on its own, so a receiver too old to accept it
   // never makes the main upload look failed.
   if (ok) uploadLog(RESET_LOG_PATH, RESETS_PENDING_PATH, "resets");
+  if (ok) uploadLog(HOME_LOG_PATH, HOME_LOG_PENDING_PATH, "homelog");
   markLogRefreshUsage();
   showNotice(ok ? "UPLOADED" : "UPLOAD FAIL", ok ? "logs cleared" : "kept, retry next time", millis());
   if (!ok) audioPlay(JINGLE_MARK_NOTHING, sizeof(JINGLE_MARK_NOTHING) / sizeof(Note),
@@ -6549,6 +6610,8 @@ static void sendArrivalReport(uint32_t uploadMs) {
            arrivalWasFast ? 1 : 0,
            static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
            static_cast<unsigned long>(uploadMs), static_cast<unsigned long>(uploadBytesSent));
+  if (arrivalArea[0]) f.printf(" area=%s", arrivalArea);
+  if (arrivalHomeM >= 0) f.printf(" home_m=%d", arrivalHomeM);
   if (lastUpdateMagic == LAST_UPDATE_MAGIC)
     f.printf(" last_update=%lu last_update_bytes=%lu", static_cast<unsigned long>(lastUpdateMs),
              static_cast<unsigned long>(lastUpdateBytes));
@@ -6674,7 +6737,7 @@ static void maintTick(uint32_t now) {
         WiFi.setTxPower(WEB_TX_POWER_HOME);       // some drivers reset it on connect
         // Weak at the parking spot: the upload crawls at 13 dBm. A bit more
         // power for the transfer (watch the Overview's power-dip card).
-        if (WiFi.RSSI() < HOME_WEAK_RSSI) {
+        if (WiFi.RSSI() < HOME_WEAK_RSSI && !homeNoTxBoost) {
           WiFi.setTxPower(WEB_TX_POWER_HOME_WEAK);
           Console.printf("[HOME] weak home signal (%d dBm): transmit power raised for the upload\n",
                          static_cast<int>(WiFi.RSSI()));
@@ -6785,6 +6848,7 @@ static void homeTick(uint32_t now) {
     if (!streak) { streak = true; streakStart = now; }
     haveSeen = true;
     lastSeen = now;
+    homeHeardAt = now;
   } else if (streak && (now - lastSeen) >= HOME_GAP_MS) {
     streak = false;
   }
@@ -6794,67 +6858,94 @@ static void homeTick(uint32_t now) {
   if (!stoppedNow) stoppedSince = 0;
   else if (stoppedSince == 0) stoppedSince = now;
   const bool heardNow = haveSeen && (now - lastSeen) < HOME_GAP_MS;
+  const bool settled  = streak && (now - streakStart) >= HOME_SETTLE_MS;
 
-  // With a GPS fix and a known home spot, the home area decides.
+  // Why it is not joining, written to the home log once each time the reason
+  // changes - only while the home Wi-Fi is in view (not all over town).
+  static uint8_t lastHold = 0;
+  auto hold = [&](uint8_t id, const char* why) {
+    if (!settled) { lastHold = 0; return; }
+    if (id != lastHold) { lastHold = id; homeLog(now, "home Wi-Fi in view, not joining: %s", why); }
+  };
+
+  // With a GPS fix and a known home spot, the home area decides: join within
+  // HOME_AREA_IN_M, back to listening beyond HOME_AREA_OUT_M. In between
+  // (GPS drift, or parked away from the learned spot) it joins once stopped.
+  // No fix or no spot yet: the Wi-Fi signal decides, as before.
   const HomeArea area = homeArea(now);
-  if (area != AREA_UNKNOWN) {
-    if (area == AREA_OUTSIDE) {               // away: listening, and ready for the next arrival
-      if (homeLocked) {
-        homeLocked = false;
-        Console.println(F("[HOME] outside the home area: maintenance mode re-armed"));
-      }
-      homeRetryAt = 0;
-      return;
+  if (area == AREA_OUTSIDE) {               // away: listening, and ready for the next arrival
+    if (homeLocked) {
+      homeLocked = false;
+      homeLockLeave = false;
+      homeLog(now, "outside the home area: re-armed");
     }
-    if (homeLocked || area != AREA_INSIDE) return;   // e.g. Exit pressed at home: until you leave
-    if (homeRetryAt != 0) {
-      if (!timeReached(now, homeRetryAt)) return;
-      homeRetryAt = 0;
-    }
-    const bool policeMoving = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow;
-    if (homeDriving(now) || policeMoving) return;
-    arrivalHeardAt = heardNow ? streakStart : now;
-    maintEnter(now, "in the home area (GPS)");
+    homeRetryAt = 0;
+    lastHold = 0;
     return;
   }
 
   if (homeLocked) {
     const uint32_t away = haveSeen ? (now - lastSeen) : now;   // since boot if never heard
-    // A drive-away lock that was wrong (you pulled in after all, at the edge
-    // of range): home strong and steady while not driving clears it too.
+    // A drive-away lock that was wrong (you pulled in after all): parked with
+    // the home Wi-Fi in view clears it - also in the home area, where it used
+    // to hold until you drove off again (only a power cycle got it back).
     static uint32_t strongSince = 0;
     const bool strong = streak && homeBeaconRssi >= HOME_PARKED_RSSI && !homeDriving(now);
     if (!strong) strongSince = 0;
     else if (strongSince == 0) strongSince = now;
-    if (away >= HOME_RELEASE_MS) {
+    const bool parkedHere = (strongSince != 0 && (now - strongSince) >= HOME_PARKED_MS) ||
+                            (stoppedSince != 0 && (now - stoppedSince) >= HOME_PARKED_REARM_MS && heardNow) ||
+                            (streak && (now - streakStart) >= HOME_REARM_STEADY_MS && !homeDriving(now));
+    if (area != AREA_INSIDE && away >= HOME_RELEASE_MS) {
       homeLocked = false;
-      Console.println(F("[HOME] away from home long enough: maintenance mode re-armed"));
-    } else if (homeLockLeave && ((strongSince != 0 && (now - strongSince) >= HOME_PARKED_MS) ||
-                                 (stoppedSince != 0 && (now - stoppedSince) >= HOME_PARKED_REARM_MS && heardNow) ||
-                                 (streak && (now - streakStart) >= HOME_REARM_STEADY_MS && !homeDriving(now)))) {
+      homeLockLeave = false;
+      homeLog(now, "away from home long enough: re-armed");
+    } else if (homeLockLeave && parkedHere) {
       homeLocked = false;
-      Console.println(F("[HOME] parked at home after all: maintenance mode re-armed"));
+      homeLockLeave = false;
+      homeLog(now, "parked at home after all: re-armed");
     } else {
+      hold(1, homeLockLeave ? "drove-off lock (clears once parked here)"
+                            : "already synced this visit (Exit / idle) - re-arms when you drive off");
       return;
     }
   }
   if (homeRetryAt != 0) {                // a join failed: wait a little before the next try
-    if (!timeReached(now, homeRetryAt)) return;
+    if (!timeReached(now, homeRetryAt)) { hold(2, "waiting to retry after a failed join"); return; }
     homeRetryAt = 0;
   }
-  // Only a POLICE alert while moving holds home mode back (it would stop Wi-Fi
-  // listening mid-encounter). MAYBE, quiet routers, or anything once the GPS
-  // shows you stopped do not: they used to keep it from joining for minutes.
-  const bool stopped = gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH;
-  const bool holdForAlert = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stopped &&
+  if (homeDriving(now)) { hold(3, "driving (GPS 10+ mph)"); return; }
+
+  if (area == AREA_INSIDE) {
+    const bool policeMoving = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow;
+    if (policeMoving) { hold(4, "POLICE alert while moving"); return; }
+    arrivalHeardAt = heardNow ? streakStart : now;
+    maintEnter(now, "in the home area (GPS)");
+    return;
+  }
+  if (area == AREA_NEAR) {
+    if (!settled) return;
+    if (stoppedSince == 0 || (now - stoppedSince) < HOME_NEAR_STOPPED_MS) {
+      hold(5, "75-150 m from the home spot, not stopped yet");
+      return;
+    }
+    arrivalHeardAt = streakStart;
+    maintEnter(now, "stopped near the home spot (GPS)");
+    return;
+  }
+
+  // No GPS fix (or no home spot yet). Only a POLICE alert while moving holds
+  // home mode back (it would stop Wi-Fi listening mid-encounter).
+  const bool holdForAlert = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow &&
                             (now - streakStart) < HOME_STEADY_MS;   // not forever: a neighbour's gear
   // Not from the street: a decent signal, or stopped, or heard for a while.
   const bool joinable = homeBeaconRssi >= HOME_JOIN_RSSI || stoppedNow ||
                         (now - streakStart) >= HOME_JOIN_ANYWAY_MS;
-  if (streak && (now - streakStart) >= HOME_SETTLE_MS && joinable && !holdForAlert && !homeDriving(now)) {
-    arrivalHeardAt = streakStart;
-    maintEnter(now, "home Wi-Fi in view");
-  }
+  if (!settled) return;
+  if (holdForAlert) { hold(4, "POLICE alert while moving"); return; }
+  if (!joinable) { hold(6, "no GPS fix, home Wi-Fi still weak and moving"); return; }
+  arrivalHeardAt = streakStart;
+  maintEnter(now, "home Wi-Fi in view");
 }
 #endif  // HOME_SYNC
 
@@ -7218,19 +7309,30 @@ void setup() {
   {
     const bool sw = (esp_reset_reason() == ESP_RST_SW);
     homeLockLeave = sw && (maintLockMagic == MAINT_LEAVE_MAGIC) && !crashedInWeb;
-    homeLocked    = (sw && (maintLockMagic == MAINT_LOCK_MAGIC)) || homeLockLeave || crashedInWeb;
+    homeLocked    = (sw && (maintLockMagic == MAINT_LOCK_MAGIC)) || homeLockLeave;
     maintLockMagic = 0;
-    if (sw && maintRetryMagic == MAINT_RETRY_MAGIC && !homeLocked) {
+    // A crash or brownout while joining counts as a failed join: back off
+    // (20 s, 40 s ... 5 min) and try again. It used to lock home mode until
+    // you drove away, so in the driveway only a power cycle got it back.
+    if (crashedInWeb) {
+      if (maintRetryMagic != MAINT_RETRY_MAGIC) maintRetryCount = 0;
+      maintRetryMagic = MAINT_RETRY_MAGIC;
+      if (maintRetryCount < 16) ++maintRetryCount;
+      homeNoTxBoost = (esp_reset_reason() == ESP_RST_BROWNOUT);   // the supply sagged: no extra power
+    }
+    if ((sw || crashedInWeb) && maintRetryMagic == MAINT_RETRY_MAGIC && !homeLocked) {
       const uint8_t n = static_cast<uint8_t>(std::min<uint32_t>(maintRetryCount, 5));
       const uint32_t wait = std::min<uint32_t>(MAINT_RETRY_FIRST_MS << (n ? n - 1 : 0), MAINT_RETRY_MAX_MS);
       homeRetryAt = millis() + wait;
-      Console.printf("[INIT] last home Wi-Fi join failed: trying again in %lu s\n",
-                     static_cast<unsigned long>(wait / 1000UL));
+      homeLog(millis(), "boot: last join %s - trying again in %lu s",
+              crashedInWeb ? (homeNoTxBoost ? "browned out (power dip)" : "crashed") : "failed",
+              static_cast<unsigned long>(wait / 1000UL));
     } else {
       maintRetryMagic = 0;               // power cut or a clean start: no back-off
       maintRetryCount = 0;
     }
   }
+  if (homeLocked) homeLog(millis(), "boot: locked (%s)", homeLockLeave ? "drove off" : "Exit / idle after a sync");
   Console.printf("[INIT] Home Wi-Fi maintenance: \"%s\"%s\n", HOME_WIFI_SSID,
                 homeLocked ? (homeLockLeave ? " (drove off: re-arms after 1 min away, or when parked at home)"
                                             : " (locked until away from home 1 min)") : "");

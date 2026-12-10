@@ -56,7 +56,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STORE = None
 UPLOAD_LOCK = threading.Lock()   # one upload at a time: file names and all-*.log appends
 MAX_BYTES = 16 * 1024 * 1024
-KINDS = {"marks", "alerts", "samples", "resets", "arrival"}
+KINDS = {"marks", "alerts", "samples", "resets", "arrival", "homelog"}
 FIRMWARE = os.path.join(DATA, "firmware")
 QUIET = os.path.join(DATA, "quiet_routers.txt")
 QUIET_LOCK = threading.Lock()
@@ -127,26 +127,37 @@ def arrivals_read():
                                 "assoc_ms": num("assoc"),
                                 "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
                                 "upload_ms": num("upload"), "bytes": num("bytes"),
-                                "update_ms": num("last_update"), "update_bytes": num("last_update_bytes")})
+                                "update_ms": num("last_update"), "update_bytes": num("last_update_bytes"),
+                                "area": d.get("area"), "home_m": num("home_m")})
             if len(out) >= 15:
                 return out
     return out
 
 
-def resets_read():
-    """Crashes / brownouts the board reported (newest first): its resets log, as uploaded."""
+def _log_lines(kind, limit):
+    """Lines of one uploaded log kind (newest first), times shown in Eastern."""
     out = []
     for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
         for fn in sorted(os.listdir(os.path.join(DATA, day)), reverse=True):
-            if not fn.endswith("_resets.log"):
+            if not fn.endswith(f"_{kind}.log"):
                 continue
             with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
                 for line in reversed(f.read().splitlines()):
                     if line.strip():
                         out.append({"uploaded": f"{day} {fn[:2]}:{fn[2:4]}", "line": eastern_times(line.strip())})
-            if len(out) >= 50:
-                return out[:50]
+            if len(out) >= limit:
+                return out[:limit]
     return out
+
+
+def resets_read():
+    """Crashes / brownouts the board reported (newest first): its resets log, as uploaded."""
+    return _log_lines("resets", 50)
+
+
+def homelog_read():
+    """The board's home Wi-Fi decisions (newest first): joining, waiting and why, leaving, locks."""
+    return _log_lines("homelog", 80)
 
 
 def quiet_write(entries):
@@ -449,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
             "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
-            "api/resets": resets_read, "api/scorecard": STORE.scorecard, "api/arrivals": arrivals_read,
+            "api/resets": resets_read, "api/homelog": homelog_read, "api/scorecard": STORE.scorecard, "api/arrivals": arrivals_read,
             "api/moves": STORE.moves, "api/channels": STORE.channels,
         }
         if rel in ("", "index.html"):
@@ -507,7 +518,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def index(self):
         rows = []
-        for top in ("all-marks.log", "all-alerts.log", "all-samples.log", "all-resets.log", "all-arrival.log"):
+        for top in ("all-marks.log", "all-alerts.log", "all-samples.log", "all-resets.log", "all-arrival.log",
+                    "all-homelog.log"):
             p = os.path.join(DATA, top)
             if os.path.isfile(p):
                 rows.append(("", top, os.path.getsize(p)))

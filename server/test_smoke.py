@@ -145,17 +145,26 @@ with tempfile.TemporaryDirectory() as d:
         assert e.code == 400
 
     # arrival timing report, shown on the Overview
-    req = urllib.request.Request(base + "/upload?kind=arrival&drive=9", data=b"drive=9 heard_to_join_start=3100 join=2400 fast=1 rssi=-61 ch=6 upload=8200 bytes=812000 last_update=21000 last_update_bytes=1540000\n",
+    req = urllib.request.Request(base + "/upload?kind=arrival&drive=9", data=b"drive=9 heard_to_join_start=3100 join=2400 fast=1 rssi=-61 ch=6 upload=8200 bytes=812000 area=near home_m=112 last_update=21000 last_update_bytes=1540000\n",
                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})
     assert urllib.request.urlopen(req).read().startswith(b"OK ")
     a0 = json.loads(get("/api/arrivals")[1])[0]
     assert a0["join_ms"] == 2400 and a0["fast"] and a0["upload_ms"] == 8200 and a0["update_ms"] == 21000
+    assert a0["area"] == "near" and a0["home_m"] == 112
 
     # crash log upload, shown on the Overview
     req = urllib.request.Request(base + "/upload?kind=resets&drive=9", data=b"drive=9 time=2026-11-29T10:00:00Z POWER DIPPED (brownout)\n",
                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})
     assert urllib.request.urlopen(req).read().startswith(b"OK ")
     assert "POWER DIPPED" in json.loads(get("/api/resets")[1])[0]["line"]
+
+    # home Wi-Fi log upload, shown on the Overview and added to the export
+    req = urllib.request.Request(base + "/upload?kind=homelog&drive=9", data=b'drive=9 up=40s time=2026-11-29T10:00:00Z mph=0 home_m=110 wifi=-70 heard=1s_ago "home Wi-Fi in view, not joining: 75-150 m from the home spot, not stopped yet"\n',
+                                 method="POST", headers={"X-AirWatch-Token": "t0ken"})
+    assert urllib.request.urlopen(req).read().startswith(b"OK ")
+    h0 = json.loads(get("/api/homelog")[1])[0]["line"]
+    assert "not joining" in h0 and "5:00 AM EST" in h0         # 10:00Z shown in Eastern
+    assert "home Wi-Fi log" in receiver.STORE.export([8]) and "POWER DIPPED" in receiver.STORE.export([8])
 
     # correcting a mark from the review page (kept as its own file, so a rebuild keeps it)
     day = os.path.join(d, "2026-11-26")

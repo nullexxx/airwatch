@@ -103,7 +103,7 @@ $("#nav").onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
 
 const LOADERS={
 async overview(){
-  const [s,dr,fw,rs,ar,chs]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets"),get("api/arrivals"),get("api/channels")]),k=s.by_kind||{};
+  const [s,dr,fw,rs,ar,chs,hl]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets"),get("api/arrivals"),get("api/channels"),get("api/homelog")]),k=s.by_kind||{};
   const sec=ms=>ms==null?"":(ms/1000).toFixed(1)+" s";
   const cur=fw.current,b=fw.builder,bd=fw.board;
   $("#overview").innerHTML=`<div class="stats">
@@ -126,13 +126,20 @@ async overview(){
      ${b?` Builder: ${esc(b.result)} at ${esc(when(b.at))}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
    <div class="card"><b>Arrivals home</b><p class="msg">How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
    to join (it waits 3 s, longer while a POLICE alert is on or you're still moving). <b>Joined</b> = joining took (direct = straight to the strongest
-   access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download.</p>
-   ${ar.length?`<div class="scroll"><table><thead><tr><th>When</th><th>Drive</th><th>Waited</th><th>Joined</th><th>Signal</th><th>Upload</th><th>Update</th></tr></thead><tbody>
+   access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download. <b>Where</b> = where the GPS put the board when it started joining:
+   inside the home area, "near" (75&ndash;150 m from the home spot) or no fix yet, and how far from the home spot.</p>
+   ${ar.length?`<div class="scroll"><table><thead><tr><th>When</th><th>Drive</th><th>Waited</th><th>Joined</th><th>Signal</th><th>Upload</th><th>Update</th><th>Where</th></tr></thead><tbody>
    ${ar.map(a=>`<tr><td class="msg">${esc(a.at)}</td><td>${a.drive??""}</td><td>${sec(a.wait_ms)}</td>
     <td>${sec(a.join_ms)} <span class="msg">${a.fast?"direct":"scan"}${a.assoc_ms?` · connect ${sec(a.assoc_ms)} + address ${sec(a.join_ms-a.assoc_ms)}`:""}</span></td><td>${a.rssi??""} dBm <span class="msg">ch ${a.ch??""}</span></td>
     <td>${sec(a.upload_ms)} <span class="msg">${a.bytes!=null?Math.round(a.bytes/1024)+" KB":""}</span></td>
-    <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td></tr>`).join("")}</tbody></table></div>`
+    <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td>
+    <td>${esc(a.area==="nofix"?"no GPS fix":a.area||"")} <span class="msg">${a.home_m!=null?a.home_m+" m":""}</span></td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">None yet. (Reported from this firmware version on.)</p>'}</div>
+   <div class="card"><b>Home Wi-Fi log</b><p class="msg">What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
+   and sent on the next arrival: when it started <b>joining</b> and why, why it was <b>not joining</b> while your Wi-Fi was in view, when it <b>left</b>
+   and why. <b>home_m</b> = metres from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.</p>
+   ${hl.length?`<div class="scroll"><table><tbody>${hl.slice(0,40).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/not joining/.test(r.line)?"t-LOW":/browned|crashed|locked/.test(r.line)?"t-HIGH":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table></div>`
+   :'<p class="msg">Nothing yet. (Sent on arrival from this firmware version on.)</p>'}</div>
    <div class="card"><b>Crashes and power dips</b><p class="msg">Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
    problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.</p>
    ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table>`

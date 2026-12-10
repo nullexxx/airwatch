@@ -263,8 +263,17 @@ first time it's joined to your Wi-Fi and parked for 15 s (or set `HOME_LAT` /
   keeps reconnecting;
 - it goes back to listening as soon as you're **150 m** away (or driving), and
   is ready for the next arrival straight away;
+- 75–150 m from the home spot (GPS drift, or parked somewhere other than where
+  it learned home) it joins once you've been stopped there 10 s;
 - after Exit or the 15-minute idle timeout it stays out until you've left the
-  home area.
+  home area. A "drove off" exit that was wrong clears itself once you're
+  parked with your Wi-Fi in view, and a crash or power dip while joining just
+  retries (20 s, 40 s … up to 5 min) — neither needs a power cycle.
+- The Overview's **Home Wi-Fi log** shows every decision (joining and why,
+  why it isn't joining while your Wi-Fi is in view, leaving and why), with the
+  distance from the home spot. It's kept on the board and sent on the next
+  arrival, so a sync that didn't happen by itself can be traced. The export
+  for Claude includes it.
 
 The rules below apply when there's no GPS fix (a garage, a cold start).
 

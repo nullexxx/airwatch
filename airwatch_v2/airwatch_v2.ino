@@ -797,10 +797,23 @@ const SSIDTarget ssidTargets[] = {
   // Seen on the access points of a Virginia State Police station (marks,
   // Nov 2026): "COVA-VASP" next to "Virginia_Hotspot" on the same radios.
   {"COVA-VASP",   "VA State Police",   CAT_HIGH_CONF, MATCH_SUBSTRING},
+  // Any Commonwealth of Virginia network name, e.g. a laptop probing for
+  // "COVA-DSA" at a police sighting (drive 179). MAYBE: state offices too.
+  // COVA-VASP above still wins (strongest match).
+  {"COVA-",       "VA State network",  CAT_LOW_CONF,  MATCH_PREFIX},
   {"VASP",        "VA State Police?",  CAT_LOW_CONF,  MATCH_WORD},
   {"VIRGINIA_HOTSPOT", "VA State Hotspot", CAT_LOW_CONF, MATCH_PREFIX},
   {"VSP",         "State Police",      CAT_LOW_CONF,  MATCH_PREFIX},
   {"SHERIFF",     "Sheriff Dept",      CAT_LOW_CONF,  MATCH_SUBSTRING},
+  // "PD-R1900" on a Cradlepoint at a confirmed police sighting (drive 191,
+  // Dec 2026). POLICE, prefix only; drop to MAYBE if it ever gets noisy.
+  {"PD-",         "Police Dept",       CAT_HIGH_CONF, MATCH_PREFIX},
+  // Two different Intel laptops probing for "govt" at police sightings with
+  // no alert (drives 129, 173). Whole word; MAYBE: county / city laptops too.
+  {"GOVT",        "Govt laptop",       CAT_LOW_CONF,  MATCH_WORD},
+  // A Motorola Solutions radio probing for it, and an access point naming it,
+  // at a Virginia State Police office (drives 91, 168).
+  {"M-RADIOCONFIG", "Motorola RadioCfg", CAT_LOW_CONF,  MATCH_PREFIX},
   {"STATE_POL",   "State Police",      CAT_LOW_CONF,  MATCH_PREFIX},
   // Confirmed on a marked Henrico PD truck (drive 73, Nov 2026): its
   // Cradlepoint broadcast "GRTC-MT Wifi" and "GRTC-Radio", and its Motorola

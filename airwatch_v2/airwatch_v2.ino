@@ -828,7 +828,6 @@ const IgnoredSSIDTarget ignoredSsidTargets[] = {
   {"SCHOOL",    MATCH_SUBSTRING},
   {"HCPS",      MATCH_WORD},        // Henrico County Public Schools ("HCPS ConnectED" bus Peplinks)
   {"EMS",       MATCH_WORD},
-  {"EMSDATA",   MATCH_SUBSTRING},   // ambulance Cradlepoints ("EMSdata", drives 168-169)
   {"EMT",       MATCH_WORD},
   {"BUS",       MATCH_WORD},
   {"MEDIC",     MATCH_TOKEN_END},

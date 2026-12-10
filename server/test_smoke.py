@@ -66,6 +66,7 @@ with tempfile.TemporaryDirectory() as d:
     # newer firmware (phone_shed= in the header): joins only from joined=, so a
     # probed name followed by an auth / deauth frame (M) is not a "Network name"
     assert ("Network name", "GRTC-Radio") not in f and ("Searched-for name", "GRTC-Radio") in f
+    assert store.strongest_tier({"QUIET", "LOW"}) == "LOW" and store.strongest_tier({"HIGH", "LOW", "ECHO"}) == "HIGH"
     assert store.bad_ie_trailer("#MARK drive=191 phone_shed=0 ble=on") and not store.bad_ie_trailer(MARKS.splitlines()[0])
     assert not store.bad_ie_trailer("#MARK drive=150 evicted=0")      # older firmware: fp= is fine
     assert store.wifi_names("Old", "PM", "Old", None, False) == ({"Old"}, {"Old"})   # older logs: M still counts

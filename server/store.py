@@ -97,6 +97,13 @@ _BT_BASE = bytes.fromhex("FB349B5F8000008000100000")
 # IGNORED_FLEET were silenced, so they are neither "caught" nor a police hint.
 ALERT_TIERS = ("HIGH", "LOW", "ECHO")
 BEEP_SQL = "('HIGH','LOW','ECHO')"     # the same, for queries: alerts that made a sound
+# Strongest first. SQL MAX(tier) compares the words alphabetically ("QUIET" >
+# "LOW" > "HIGH"), which showed the wrong one: use this instead.
+TIER_RANK = {"HIGH": 5, "LOW": 4, "ECHO": 3, "QUIET": 2, "SILENCED": 1}
+
+
+def strongest_tier(tiers):
+    return max((t for t in tiers if t), key=lambda t: TIER_RANK.get(t, 0), default=None)
 
 
 def ble_maker_data(adv_hex):
@@ -552,9 +559,12 @@ class Store:
             pos = {}   # mac -> list of (drive, lat, lon)
             for r in c.execute("SELECT drive, mac, lat, lon FROM alerts WHERE lat IS NOT NULL"):
                 pos.setdefault(r["mac"], []).append((r["drive"], r["lat"], r["lon"]))
-            for r in c.execute("SELECT m.drive, l.mac, COALESCE(l.at_lat, m.lat) AS lat, COALESCE(l.at_lon, m.lon) AS lon "
-                               "FROM lines l JOIN marks m ON m.id = l.mark_id "
-                               "WHERE COALESCE(l.at_lat, m.lat) IS NOT NULL"):
+            # Only places where the device itself was located (an alert's at=). A
+            # line without at= was merely heard in the 30 s before a mark or a
+            # background sample: the mark's position can be ~1 km of driving away,
+            # which made routers on buildings look like they move.
+            for r in c.execute("SELECT m.drive, l.mac, l.at_lat AS lat, l.at_lon AS lon "
+                               "FROM lines l JOIN marks m ON m.id = l.mark_id WHERE l.at_lat IS NOT NULL"):
                 if r["mac"] in alerted:
                     pos.setdefault(r["mac"], []).append((r["drive"], r["lat"], r["lon"]))
             # heard at a mark where you said police were there: never offer to quiet it
@@ -564,10 +574,15 @@ class Store:
             at_police = {r["mac"] for r in c.execute("SELECT mark_id, mac FROM lines") if r["mark_id"] in police_marks}
             police_spots = [(r["lat"], r["lon"]) for r in c.execute("SELECT id, lat, lon FROM marks WHERE lat IS NOT NULL")
                             if r["id"] in police_marks]
-            info = {r["mac"]: dict(r) for r in c.execute(
-                "SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, MAX(tier) AS tier FROM "
-                "(SELECT mac, label, ssid, tier FROM alerts UNION ALL SELECT mac, label, ssid, tier FROM lines "
-                " WHERE kind IN ('ALERT','EARLIER')) GROUP BY mac")}
+            info = {}
+            for r in c.execute("SELECT mac, label, ssid, tier FROM alerts UNION ALL SELECT mac, label, ssid, tier "
+                               "FROM lines WHERE kind IN ('ALERT','EARLIER')"):
+                e = info.setdefault(r["mac"], {"label": None, "ssid": None, "tiers": set()})
+                e["label"] = max(filter(None, (e["label"], r["label"])), default=None)
+                e["ssid"] = max(filter(None, (e["ssid"], r["ssid"])), default=None)
+                e["tiers"].add(r["tier"])
+            for e in info.values():
+                e["tier"] = strongest_tier(e["tiers"] & {"HIGH", "LOW", "ECHO"}) or strongest_tier(e["tiers"])
         out = []
         for mac, pts in pos.items():
             if mac not in alerted:
@@ -602,12 +617,18 @@ class Store:
                 for la, lo in ((r["lat"], r["lon"]), (r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])):
                     if la is not None:
                         pts.setdefault(r["mac"], []).append((r["drive"], r["time"], la, lo))
+            # A line without its own at= is placed where the mark / sample was
+            # saved - only if the board had driven at most 150 m since it last heard
+            # the device (it can be heard up to 30 s, ~1 km, earlier).
             for r in c.execute("SELECT m.drive, m.time, l.mac, COALESCE(l.at_lat, m.lat) AS lat, "
                                "COALESCE(l.at_lon, m.lon) AS lon FROM lines l JOIN marks m ON m.id = l.mark_id "
-                               "WHERE l.kind IN ('WIFI','BLE','ALERT','EARLIER') AND COALESCE(l.at_lat, m.lat) IS NOT NULL"):
+                               "WHERE l.kind IN ('WIFI','BLE','ALERT','EARLIER') AND COALESCE(l.at_lat, m.lat) IS NOT NULL "
+                               "AND (l.at_lat IS NOT NULL OR m.mph IS NULL OR l.ago_ms IS NULL "
+                               "     OR m.mph * 0.44704 * l.ago_ms / 1000.0 <= 150)"):
                 pts.setdefault(r["mac"], []).append((r["drive"], r["time"], r["lat"], r["lon"]))
-            alerted = {r["mac"]: r["tier"] for r in c.execute(
-                "SELECT mac, MAX(tier) AS tier FROM alerts WHERE tier IN ('HIGH','LOW','ECHO') GROUP BY mac")}
+            alerted = {}
+            for r in c.execute("SELECT mac, tier FROM alerts WHERE tier IN ('HIGH','LOW','ECHO')"):
+                alerted[r["mac"]] = strongest_tier((alerted.get(r["mac"]), r["tier"]))
             info = {}
             for r in c.execute("SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, MAX(name) AS name, MAX(kind) AS kind "
                                "FROM lines GROUP BY mac"):

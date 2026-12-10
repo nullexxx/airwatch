@@ -71,7 +71,7 @@ const distM=(a,b,c,d)=>{const dy=(a-c)*111320,dx=(b-d)*111320*Math.cos(a*Math.PI
 const TZ="America/New_York";   // every time on this page is US Eastern (EST/EDT), whatever the device is set to
 const when=t=>t?new Date(t).toLocaleString("en-US", {timeZone:TZ,month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
 const kindTag=k=>`<span class="tag k-${k}">${KIND[k]||k}</span>`;
-const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t)}</span>`;
+const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t==="IGNORED_FLEET"?"SILENCED":t)}</span>`;
 const mapLink=(la,lo)=>la!=null?`<a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=18/${la}/${lo}">map</a>`:"";
 const loaded={};
 const clock=t=>t?new Date(t).toLocaleTimeString("en-US", {timeZone:TZ,hour:"numeric",minute:"2-digit",second:"2-digit"}):"";

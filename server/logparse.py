@@ -65,6 +65,11 @@ def _speed(d):
     return None
 
 
+def _label(label):
+    """The board's "Ignored Fleet" label, said plainly (older logs carry it)."""
+    return "Fire/EMS/school (silenced)" if label in ("Ignored Fleet", "Fire/EMS/school") else label
+
+
 def parse_marks(text):
     """Returns (marks, notes). Each mark: dict with header fields and 'lines'."""
     marks, notes, cur = [], [], None
@@ -105,7 +110,7 @@ def parse_marks(text):
                 "secs": _int(d.get("secs")), "first_ms": _ms(d.get("first")), "ago_ms": _ms(d.get("ago")),
                 "addr": d.get("addr"), "adv": d.get("adv"),
                 "alerted": d.get("alerted"), "tier": d.get("tier"), "src": d.get("src"),
-                "label": d.get("label"), "why": d.get("why"),
+                "label": _label(d.get("label")), "why": d.get("why"),
                 "at_lat": lat, "at_lon": lon, "at_mph": _speed(d) if d.get("at") else None,
                 "tl": _timeline(d.get("tl")), "from": _latlon(d.get("from")), "to": _latlon(d.get("to")),
                 "probes": [x for x in (d.get("probes") or "").split("|") if x] or None,
@@ -127,7 +132,7 @@ def parse_alerts(text):
             "drive": _int(d.get("drive")), "up": _int(d.get("up")), "time": d.get("time"),
             "tier": d.get("tier"), "src": d.get("src"), "mac": (d.get("mac") or "").upper(),
             "best": _int(d.get("best")), "ch": _int(d.get("ch")), "dur": _int(d.get("dur")),
-            "seen": _int(d.get("seen")), "label": d.get("label"), "ssid": d.get("ssid"),
+            "seen": _int(d.get("seen")), "label": _label(d.get("label")), "ssid": d.get("ssid"),
             "lat": lat, "lon": lon, "mph": _speed(d),
             "muted": d.get("muted") == "yes", "ongoing": d.get("ongoing"), "ended": d.get("ended"),
             "why": d.get("why"), "tl": _timeline(d.get("tl")),

@@ -16,7 +16,7 @@ import time
 
 import logparse
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, ingested REAL);
@@ -423,7 +423,9 @@ class Store:
             marks = {m["id"]: m for m in self._marks(c)}
             # devices that were alerting in two or more marks
             by_mac = {}
-            for l in c.execute("SELECT mark_id, mac, label, ssid, tier FROM lines WHERE kind IN ('ALERT','EARLIER')"):
+            # only devices that actually beeped: silenced Fire/EMS/school and quiet routers are not "alerting"
+            for l in c.execute("SELECT mark_id, mac, label, ssid, tier FROM lines WHERE kind IN ('ALERT','EARLIER') "
+                               "AND tier IN ('HIGH','LOW','ECHO')"):
                 e = by_mac.setdefault(l["mac"], {"mac": l["mac"], "label": l["label"], "ssid": l["ssid"], "marks": []})
                 m = marks.get(l["mark_id"])
                 if m:

@@ -4125,9 +4125,9 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
     if (!hasHighHardware) {
       const uint16_t why = REASON_FLEET_SSID | (prefixMatch2 ? REASON_PREFIX_LOW : 0) |
                            (wpsMatch ? REASON_WPS_LOW : 0);
-      suppressDevice(event.addr2, "Ignored Fleet", event, ssidText, why, now);
+      suppressDevice(event.addr2, "Fire/EMS/school", event, ssidText, why, now);
       if (!macMatches(event.addr3, event.addr2)) {
-        suppressDevice(event.addr3, "Ignored Fleet", event, nullptr, REASON_FLEET_SSID, now);
+        suppressDevice(event.addr3, "Fire/EMS/school", event, nullptr, REASON_FLEET_SSID, now);
       }
       return;
     }
@@ -4151,11 +4151,11 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
       const bool ownName = (event.frameType == WIFI_PKT_MGMT &&
                             (event.subtype == 0x08 || event.subtype == 0x05));
       if (prefixMatch2 || ssidMatch || wpsMatch)
-        suppressDevice(event.addr2, "Ignored Fleet", event, ownName ? ssidText : nullptr,
+        suppressDevice(event.addr2, "Fire/EMS/school", event, ownName ? ssidText : nullptr,
                        prefixMatch2 ? REASON_PREFIX_LOW : 0, now);
-      if (prefixMatch1) suppressDevice(event.addr1, "Ignored Fleet", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
-      if (prefixMatch3) suppressDevice(event.addr3, "Ignored Fleet", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
-      if (prefixMatch4) suppressDevice(event.addr4, "Ignored Fleet", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
+      if (prefixMatch1) suppressDevice(event.addr1, "Fire/EMS/school", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
+      if (prefixMatch3) suppressDevice(event.addr3, "Fire/EMS/school", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
+      if (prefixMatch4) suppressDevice(event.addr4, "Fire/EMS/school", event, nullptr, REASON_PREFIX_LOW | REASON_ECHO, now);
       return;
     }
   }

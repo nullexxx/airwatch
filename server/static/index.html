@@ -236,10 +236,16 @@ async journal(){
 },
 async repeat(){
   const r=await get("api/repeat");
-  $("#repeat").innerHTML=`<div class="card"><b>Alerted in more than one mark</b><p class="msg">And what you said was there each time.</p><div class="scroll"><table>
-   <thead><tr><th>Device</th><th>Vendor</th><th>Marks</th></tr></thead><tbody>
-   ${r.alerting.map(e=>`<tr><td>${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
-    <td>${e.marks.map(m=>`D${m.drive}·${m.mark} ${kindTag(m.kind)}`).join(" ")}</td></tr>`).join("")||'<tr><td colspan="3" class="msg">Nothing yet.</td></tr>'}</tbody></table></div></div>
+  const said={hit:'<span class="tag k-hit">confirmed</span>',false:'<span class="tag k-false">false alarm</span>',none:'<span class="tag k-none">no mark</span>'};
+  $("#repeat").innerHTML=`<div class="card"><b>Alerted on more than one drive</b><p class="msg">Devices that beeped on two or more different drives
+   (several taps on one drive count once), and what you said on each drive: <b>confirmed</b> = you marked police while it was alerting,
+   <b>false alarm</b> = you marked nothing there, <b>no mark</b> = it beeped and you didn't tap. Most confirmed drives first. Silenced Fire/EMS/school
+   devices and quiet routers never beep, so they aren't here. Click a column to sort.</p><div class="scroll"><table>
+   <thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Drives</th><th class="s">Confirmed</th><th class="s">False alarms</th><th>Each drive</th></tr></thead><tbody>
+   ${r.alerting.map(e=>`<tr><td>${e.tiers.map(t=>tier(t)).join(" ")} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
+    <td>${e.n_drives}</td><td class="${e.confirmed?"t-HIT":""}">${e.confirmed}</td><td>${e.false}</td>
+    <td>${e.drives.slice(-15).map(d=>`D${d.drive} ${said[d.said]}`).join(" ")}${e.drives.length>15?` <span class="msg">(+${e.drives.length-15} earlier)</span>`:""}</td></tr>`).join("")
+    ||'<tr><td colspan="6" class="msg">Nothing has beeped on two different drives yet.</td></tr>'}</tbody></table></div></div>
    <div class="card"><b>Heard at police sightings in different places</b><p class="msg">Any transmitter, alerting or not, heard where you saw police in two or more places at least 500 m apart, on two or more drives
    (${r.police_drive_count} drives with police so far). Ones also heard on other drives are usually just along your route.</p><div class="scroll"><table>
    <thead><tr><th>Transmitter</th><th>Vendor</th><th>Places</th><th>Police drives</th><th>Other drives</th><th>Best</th></tr></thead><tbody>

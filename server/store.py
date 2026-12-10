@@ -92,6 +92,7 @@ _BT_BASE = bytes.fromhex("FB349B5F8000008000100000")
 # What the board writes in alerted=: only these tiers made a sound. QUIET and
 # IGNORED_FLEET were silenced, so they are neither "caught" nor a police hint.
 ALERT_TIERS = ("HIGH", "LOW", "ECHO")
+BEEP_SQL = "('HIGH','LOW','ECHO')"     # the same, for queries: alerts that made a sound
 
 
 def ble_maker_data(adv_hex):
@@ -315,7 +316,7 @@ class Store:
                 counts[m["kind"]] = counts.get(m["kind"], 0) + 1
             return {
                 "marks": len(marks), "by_kind": counts,
-                "alerts": c.execute("SELECT COUNT(*) FROM alerts").fetchone()[0],
+                "alerts": c.execute(f"SELECT COUNT(*) FROM alerts WHERE tier IN {BEEP_SQL}").fetchone()[0],
                 "drives": c.execute("SELECT COUNT(DISTINCT drive) FROM (SELECT drive FROM marks "
                                     "UNION SELECT drive FROM alerts)").fetchone()[0],
                 "files": c.execute("SELECT COUNT(*) FROM files").fetchone()[0],
@@ -411,7 +412,7 @@ class Store:
                 r.pop("raw", None)
             freq = [dict(r) for r in c.execute(
                 "SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, COUNT(*) AS alerts, COUNT(DISTINCT drive) AS drives, "
-                "MAX(time) AS last, MAX(best) AS best FROM alerts GROUP BY mac HAVING drives > 1 "
+                f"MAX(time) AS last, MAX(best) AS best FROM alerts WHERE tier IN {BEEP_SQL} GROUP BY mac HAVING drives > 1 "
                 "ORDER BY drives DESC, alerts DESC LIMIT 50")]
             for r in freq:
                 r["vendor"] = self.vendor(r["mac"])
@@ -421,20 +422,38 @@ class Store:
         with self.db() as c:
             saw = self._saw(c)
             marks = {m["id"]: m for m in self._marks(c)}
-            # devices that were alerting in two or more marks
+            # Devices that beeped on two or more DRIVES (several taps on one drive
+            # count once), and what you said on each drive: confirmed (a police
+            # mark while it was alerting), false alarm, or no mark at all.
+            # Only devices that actually beeped: silenced Fire/EMS/school and
+            # quiet routers are not alerts.
             by_mac = {}
-            # only devices that actually beeped: silenced Fire/EMS/school and quiet routers are not "alerting"
-            for l in c.execute("SELECT mark_id, mac, label, ssid, tier FROM lines WHERE kind IN ('ALERT','EARLIER') "
-                               "AND tier IN ('HIGH','LOW','ECHO')"):
-                e = by_mac.setdefault(l["mac"], {"mac": l["mac"], "label": l["label"], "ssid": l["ssid"], "marks": []})
+
+            def dev(mac, label, ssid, tier):
+                e = by_mac.setdefault(mac, {"mac": mac, "label": label, "ssid": ssid, "tiers": set(), "drives": {}})
+                e["label"] = e["label"] or label
+                e["ssid"] = e["ssid"] or ssid
+                if tier:
+                    e["tiers"].add(tier)
+                return e
+            for a in c.execute(f"SELECT mac, drive, label, ssid, tier FROM alerts WHERE tier IN {BEEP_SQL}"):
+                dev(a["mac"], a["label"], a["ssid"], a["tier"])["drives"].setdefault(a["drive"], set())
+            for l in c.execute(f"SELECT mark_id, mac, label, ssid, tier FROM lines WHERE kind IN ('ALERT','EARLIER') "
+                               f"AND tier IN {BEEP_SQL}"):
                 m = marks.get(l["mark_id"])
                 if m:
-                    e["marks"].append({"id": m["id"], "drive": m["drive"], "mark": m["mark"], "kind": m["kind"],
-                                       "tier": l["tier"]})
-            alerting = [e for e in by_mac.values() if len({x["id"] for x in e["marks"]}) > 1]
-            for e in alerting:
-                e["vendor"] = self.vendor(e["mac"])
-            alerting.sort(key=lambda e: -len(e["marks"]))
+                    dev(l["mac"], l["label"], l["ssid"], l["tier"])["drives"].setdefault(m["drive"], set()).add(m["kind"])
+            alerting = []
+            for e in by_mac.values():
+                if len(e["drives"]) < 2:
+                    continue
+                per = [{"drive": d, "said": "hit" if "hit" in k else "false" if "false" in k else "none"}
+                       for d, k in sorted(e["drives"].items())]
+                e.update(drives=per, n_drives=len(per), confirmed=sum(p["said"] == "hit" for p in per),
+                         false=sum(p["said"] == "false" for p in per), tiers=sorted(e["tiers"]),
+                         vendor=self.vendor(e["mac"]))
+                alerting.append(e)
+            alerting.sort(key=lambda e: (-e["confirmed"], e["false"], -e["n_drives"]))
             # any transmitter heard at police sightings in two or more different
             # places (500 m apart): the same park twice is one place, and its
             # houses would otherwise all qualify
@@ -474,8 +493,10 @@ class Store:
         within police_spot_m of a place you marked police can't be quieted: officers park in the
         same spots (a radar spot in the median, a station lot), so "stationary" there may be them."""
         with self.db() as c:
-            alerted = {r[0] for r in c.execute("SELECT mac FROM alerts UNION SELECT mac FROM lines "
-                                               "WHERE kind IN ('ALERT','EARLIER') OR alerted IS NOT NULL")}
+            # only things that beeped (silenced / quiet ones need no quieting)
+            alerted = {r[0] for r in c.execute(f"SELECT mac FROM alerts WHERE tier IN {BEEP_SQL} UNION SELECT mac FROM lines "
+                                               f"WHERE (kind IN ('ALERT','EARLIER') AND tier IN {BEEP_SQL}) "
+                                               f"OR alerted IN {BEEP_SQL}")}
             pos = {}   # mac -> list of (drive, lat, lon)
             for r in c.execute("SELECT drive, mac, lat, lon FROM alerts WHERE lat IS NOT NULL"):
                 pos.setdefault(r["mac"], []).append((r["drive"], r["lat"], r["lon"]))
@@ -624,7 +645,7 @@ class Store:
                 if tier:
                     e["tiers"].add(tier)
                 return e
-            for a in c.execute("SELECT label, tier, drive, mac, moved, cluster FROM alerts"):
+            for a in c.execute(f"SELECT label, tier, drive, mac, moved, cluster FROM alerts WHERE tier IN {BEEP_SQL}"):
                 e = row(a["label"], a["tier"])
                 e["alerts"] += 1
                 e["drives"].add(a["drive"])
@@ -657,7 +678,7 @@ class Store:
                      for m in self._marks(c) if m["lat"] is not None]
             alerts = [dict(r) for r in c.execute(
                 "SELECT drive, time, tier, mac, label, ssid, best, lat, lon, from_lat, from_lon, to_lat, to_lon "
-                "FROM alerts WHERE lat IS NOT NULL")]
+                f"FROM alerts WHERE lat IS NOT NULL AND tier IN {BEEP_SQL}")]
         return {"marks": marks, "alerts": alerts, "fixed": [f for f in self.fixed() if f["stationary"]]}
 
     def drives(self):

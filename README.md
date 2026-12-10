@@ -38,6 +38,7 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
 - [Using it](#using-it)
 - [Web page](#web-page)
 - [Sending logs home](#sending-logs-home)
+- [BLE 5](#ble-5)
 - [Automatic firmware updates](#automatic-firmware-updates)
 - [Logs](#logs)
 - [Serial commands](#serial-commands)
@@ -469,6 +470,7 @@ accepts the same commands.
 | `m` | mute / unmute |
 | `led` | LED colour test |
 | `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |
+| `ble coded on` / `ble coded off` | also listen for BLE 5 long-range (Coded PHY) adverts. Off by default: listening to both radio modes takes time from regular Bluetooth and Wi-Fi. The Overview's Capture health shows how many were heard |
 | `w` / `a` / `x` | home web mode / road access / leave web mode |
 | `h` | help |
 
@@ -554,6 +556,18 @@ decide what to add or demote.
 
 The sketch also checks the tables at boot and stops with a message if one is
 malformed.
+
+## BLE 5
+
+Builds made by the builder (and the GitHub check) include BLE 5: the board also
+hears **extended adverts** (longer, newer-style Bluetooth messages) on the
+regular radio mode, at the same listening time as before. **Long range** (Coded
+PHY) is a switch, `ble coded on`, because listening to both modes splits the
+time between them. Every mark records whether Bluetooth was running and how many
+BLE 5 adverts were heard; the Overview's Capture health shows it (a red **OFF**
+means Bluetooth failed to start). Building from the Arduino IDE gives the older
+behaviour; with `arduino-cli`, add
+`--build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1" --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1"`.
 
 ## Automatic firmware updates
 

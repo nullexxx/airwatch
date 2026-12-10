@@ -60,5 +60,13 @@ jobs:
           #define UPLOAD_TOKEN       "example-token"
           H
 
-      - name: Compile
+      - name: Compile (with BLE 5, as the builder does)
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default \
+            --build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1" \
+            --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1" \
+            airwatch_v2
+
+      - name: Compile without BLE 5 (Arduino IDE default)
+        if: matrix.config == 'no-secrets'
         run: arduino-cli compile --fqbn "$FQBN" --warnings default airwatch_v2

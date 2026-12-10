@@ -339,8 +339,13 @@ class Store:
             for r in c.execute("SELECT drive, header FROM marks"):
                 d = logparse.kv(r["header"] or "")
                 e = per.setdefault(r["drive"], {"drive": r["drive"], "drops": 0, "ble_drops": 0, "obs_dropped": 0,
-                                                "ie_over": 0, "evicted": 0, "queues": {}, "health": False})
-                for k in ("drops", "ble_drops", "obs_dropped", "ie_over", "evicted"):
+                                                "ie_over": 0, "evicted": 0, "queues": {}, "health": False,
+                                                "ble": None, "ble_ext": 0, "ble_coded": 0})
+                if d.get("ble"):                 # newer firmware: was Bluetooth running at all?
+                    e["health"] = True
+                    if e["ble"] != "off":        # any mark with it off flags the drive
+                        e["ble"] = d["ble"]
+                for k in ("drops", "ble_drops", "obs_dropped", "ie_over", "evicted", "ble_ext", "ble_coded"):
                     try:
                         e[k] = max(e[k], int(d.get(k, 0)))
                     except ValueError:

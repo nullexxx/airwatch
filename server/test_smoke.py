@@ -6,7 +6,7 @@ import logparse
 from store import Store
 from vendors import Vendors
 
-MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 ie_over=3 q_ie=10/10 q_hdr=12/64 q_ble=2/24 evicted=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
+MARKS = """#MARK drive=7 mark=1 saw=POLICE type=DURING_ALERT uptime=480s heard=3 obs_dropped=2 drops=1 ble_drops=0 ie_over=3 q_ie=10/10 q_hdr=12/64 q_ble=2/24 evicted=0 ble=on ble_ext=5 ble_coded=0 time=2026-11-25T18:29:18Z lat=40.64214 lon=-75.49438 mph=21 alerting=LOW lead="Cradlepoint GW" in_range=1
 WIFI 00:30:44:12:34:56 frames=BR ch=6 rssi=-56 secs=9 ago=1844ms first=16780ms ssid="GRTC-MT Wifi" vie=8CFDF0 fp=1A2B3C4D apch=4 alerted=LOW
 WIFI 10:74:6F:00:00:01 frames=P ch=1 rssi=-82 secs=1 ago=19ms first=19ms ssid="GRTC-Radio" probes="GRTC-Radio|govt"
 BLE  00:25:DF:00:00:02 addr=public rssi=-98 secs=1 ago=6658ms first=6658ms adv=0201060303FDFE07FF4C0012020003 alerted=QUIET
@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as d:
     dr = s.drops()[0]
     assert dr["drive"] == 7 and dr["drops"] == 1 and dr["ie_over"] == 3
     assert dr["queue_peak"] == "details 10/10" and dr["queue_full"]
+    assert dr["ble"] == "on" and dr["ble_ext"] == 5
     import store
     assert store.ble_maker_data("07FF4C0012020003") == ["004C:1202"]
     f = {(c["type"], c["value"]): c for c in s.finder()["candidates"]}

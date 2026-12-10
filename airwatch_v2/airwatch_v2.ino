@@ -414,6 +414,12 @@ constexpr size_t NUM_SCAN_CHANNELS = sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNEL
 // the airtime stays with the Wi-Fi sniffer (one shared 2.4 GHz radio).
 constexpr uint16_t BLE_SCAN_INTERVAL_MS       = 120;
 constexpr uint16_t BLE_SCAN_WINDOW_MS         = 30;
+// BLE 5 (built with -DCONFIG_BT_NIMBLE_EXT_ADV=1, as the builder and the
+// GitHub check do): extended adverts are heard on the regular 1M radio mode
+// at the same timing. Long range (Coded PHY) is a switch ("ble coded on"):
+// scanning both modes splits the window between them, so it widens to
+// BLE_SCAN_WINDOW_CODED_MS - less time for regular Bluetooth and Wi-Fi.
+constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 45;
 constexpr uint32_t BLE_WATCHDOG_MS            = 5000;
 // Self-healing: if a radio delivers nothing at all for this long, re-arm it.
 // Total silence is normal on an empty road, and re-arming is harmless there.
@@ -456,7 +462,11 @@ constexpr size_t   OBS_QUEUE_SIZE             = 64;
 constexpr uint32_t OBS_THROTTLE_MS            = 1000;    // aim: one report per transmitter per second
 constexpr size_t   OBS_THROTTLE_SLOTS         = 256;
 constexpr size_t   OBS_TEXT_LEN               = 32;      // SSID / BLE name characters kept (the full length)
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV && CONFIG_IDF_TARGET_ESP32S3
+constexpr size_t   OBS_DETAIL_LEN             = 128;     // BLE 5 extended adverts are longer. Wi-Fi: WPS
+#else
 constexpr size_t   OBS_DETAIL_LEN             = 64;      // BLE: raw advert (31). Wi-Fi: WPS maker/model/name
+#endif
 constexpr size_t   OBS_MAX_VENDOR_OUIS        = 4;       // distinct vendor-IE codes kept per Wi-Fi device
 constexpr size_t   RECENT_PROBES              = 6;       // network names a device searched for (PSRAM only)
 // Background samples: every SAMPLE_INTERVAL_MS while driving, a silent
@@ -1348,6 +1358,9 @@ volatile uint32_t mgmtIeDrops           = 0;
 volatile uint32_t headerDrops           = 0;
 volatile uint32_t ieFramesOverCaptureLimit = 0;
 volatile uint32_t bleAdvertsSeen        = 0;
+volatile uint32_t bleExtAdvertsSeen     = 0;     // BLE 5 extended (non-legacy) adverts
+volatile uint32_t bleCodedAdvertsSeen   = 0;     // BLE 5 long range (Coded PHY) adverts
+bool              bleCodedOn            = false; // "ble coded on": also scan long range (NVS)
 volatile uint32_t bleMatches            = 0;
 volatile uint32_t bleAxonBwcHits        = 0;     // Axon body-cam tag adverts
 volatile uint32_t bleRemoteIdHits       = 0;     // drone Remote ID adverts (Bluetooth)
@@ -3494,6 +3507,10 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
            static_cast<unsigned>(headerQueueWatermarkBoot), static_cast<unsigned>(HEADER_QUEUE_SIZE),
            static_cast<unsigned>(bleQueueWatermarkBoot), static_cast<unsigned>(BLE_QUEUE_SIZE),
            static_cast<unsigned long>(cacheEvictions));
+  // Bluetooth running at all (a failed start is otherwise silent), and BLE 5
+  // extended / long-range adverts heard since power-on.
+  f.printf(" ble=%s ble_ext=%lu ble_coded=%lu", bleReady ? (bleCodedOn ? "on+coded" : "on") : "off",
+           static_cast<unsigned long>(bleExtAdvertsSeen), static_cast<unsigned long>(bleCodedAdvertsSeen));
   {
     char tag[100];
     gpsTag(tag, sizeof(tag), now, 0, true);
@@ -4382,6 +4399,11 @@ static inline void bleCheckService(BleEvent& ev, bool& matched, uint16_t uuid16)
 static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
   if (!dev) return;
   bump(bleAdvertsSeen);
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+  if (!dev->isLegacyAdvertisement()) bump(bleExtAdvertsSeen);
+  if (dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED)
+    bump(bleCodedAdvertsSeen);
+#endif
 
   const NimBLEAddress& addr = dev->getAddress();
   const uint8_t* le = addr.getVal();          // least-significant byte first
@@ -4578,6 +4600,17 @@ class AirwatchBleCallbacks : public NimBLEScanCallbacks {
 
 AirwatchBleCallbacks bleCallbacks;
 
+// Radio modes and window for the current long-range setting.
+static void bleApplyPhy(NimBLEScan* scan) {
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+  // NimBLE's default with BLE 5 is both modes: set it explicitly.
+  scan->setPhy(bleCodedOn ? NimBLEScan::SCAN_ALL : NimBLEScan::SCAN_1M);
+  scan->setWindow(bleCodedOn ? BLE_SCAN_WINDOW_CODED_MS : BLE_SCAN_WINDOW_MS);
+#else
+  scan->setWindow(BLE_SCAN_WINDOW_MS);
+#endif
+}
+
 static bool bleStartScan() {
   NimBLEScan* scan = NimBLEDevice::getScan();
   if (!scan) return false;
@@ -4593,8 +4626,12 @@ static bool bleBegin() {
 
   scan->setScanCallbacks(&bleCallbacks, /*wantDuplicates=*/true);
   scan->setActiveScan(false);                 // passive: never sends SCAN_REQ
+  {
+    Preferences p;
+    if (p.begin("ble", true)) { bleCodedOn = p.getBool("coded", false); p.end(); }
+  }
   scan->setInterval(BLE_SCAN_INTERVAL_MS);
-  scan->setWindow(BLE_SCAN_WINDOW_MS);
+  bleApplyPhy(scan);                          // window, and with BLE 5 which radio modes
   scan->setDuplicateFilter(0);                // we want every repeat for RSSI/presence
   scan->setMaxResults(0);                     // callback only; keep no result list
   return bleStartScan();
@@ -5118,12 +5155,36 @@ static void runCommand(const char* cmd, bool fromWeb) {
     else Console.printf("[DIM] now %s, mode %s. Use: dim auto | dim day | dim night\n", nightNow ? "dimmed" : "bright",
                         dimMode == DIM_DAY ? "day" : dimMode == DIM_NIGHT ? "night" : "auto");
     dimTick(millis(), true);
+#if ENABLE_BLE_SCAN
+  } else if (strncasecmp(cmd, "ble coded", 9) == 0) {
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+    const char* a = cmd + 9;
+    while (*a == ' ') ++a;
+    if (strcasecmp(a, "on") == 0 || strcasecmp(a, "off") == 0) {
+      bleCodedOn = (strcasecmp(a, "on") == 0);
+      Preferences p;
+      if (p.begin("ble", false)) { p.putBool("coded", bleCodedOn); p.end(); }
+      if (bleReady) {
+        NimBLEScan* scan = NimBLEDevice::getScan();
+        scan->stop();
+        bleApplyPhy(scan);
+        bleStartScan();
+      }
+    }
+    Console.printf("[BLE] long range (Coded PHY) %s: %s. Use: ble coded on | ble coded off\n",
+                   bleCodedOn ? "ON" : "off",
+                   bleCodedOn ? "both radio modes, 45 of every 120 ms (less regular Bluetooth and Wi-Fi time)"
+                              : "regular mode only, 30 of every 120 ms");
+#else
+    Console.println(F("[BLE] this build has no BLE 5 (compile with -DCONFIG_BT_NIMBLE_EXT_ADV=1)"));
+#endif
+#endif
   } else if (strcasecmp(cmd, "led") == 0) {
     ledTestBegin(millis());
   } else if (strcasecmp(cmd, "m") == 0) {
     toggleMute(millis());
   } else if (strcasecmp(cmd, "h") == 0 || strcmp(cmd, "?") == 0) {
-    Console.println(F("[HELP] l mark log | j alert journal | ERASE wipe marks+journal | s signatures | d devices | t telemetry on/off | m mute | led LED test | dim auto/day/night | r restarts | 0/1/2/3 dwell | w home web | a road web | x leave web"));
+    Console.println(F("[HELP] l mark log | j alert journal | ERASE wipe marks+journal | s signatures | d devices | t telemetry on/off | m mute | led LED test | dim auto/day/night | ble coded on/off | r restarts | 0/1/2/3 dwell | w home web | a road web | x leave web"));
   } else {
     Console.printf("[CMD] unknown command \"%s\" (h = help)\n", cmd);
   }
@@ -5210,9 +5271,11 @@ static void outputDiagnostics(uint32_t now) {
                 static_cast<unsigned>(HEADER_QUEUE_SIZE),
                 hdrMark, headerQueueWatermarkBoot,
                 static_cast<unsigned long>(headerDrops));
-  Console.printf("BLE: %s | adverts: %lu /s | matches: %lu | drops: %lu\n",
-                bleReady ? "scanning" : "off",
+  Console.printf("BLE: %s | adverts: %lu /s (BLE 5 extended %lu, long range %lu) | matches: %lu | drops: %lu\n",
+                bleReady ? (bleCodedOn ? "scanning 1M+coded" : "scanning") : "off",
                 static_cast<unsigned long>(blePps),
+                static_cast<unsigned long>(bleExtAdvertsSeen),
+                static_cast<unsigned long>(bleCodedAdvertsSeen),
                 static_cast<unsigned long>(bleMatches),
                 static_cast<unsigned long>(bleDrops));
   Console.printf("Selected MgmtIE/Header: %lu/%lu | Cache: %u/%u (evictions %lu)\n",
@@ -7155,10 +7218,16 @@ void setup() {
   Console.printf("[INIT] Target cache: %u slots (%u bytes)\n",
                 static_cast<unsigned>(DEVICE_CACHE_SIZE),
                 static_cast<unsigned>(sizeof(deviceCache)));
-  Console.printf("[INIT] BLE scan: %s (%u ms of every %u ms)\n",
+  Console.printf("[INIT] BLE scan: %s (%u ms of every %u ms, %s)\n",
                 bleReady ? "on" : "off",
-                static_cast<unsigned>(BLE_SCAN_WINDOW_MS),
-                static_cast<unsigned>(BLE_SCAN_INTERVAL_MS));
+                static_cast<unsigned>(bleCodedOn ? BLE_SCAN_WINDOW_CODED_MS : BLE_SCAN_WINDOW_MS),
+                static_cast<unsigned>(BLE_SCAN_INTERVAL_MS),
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+                bleCodedOn ? "BLE 5 extended + long range" : "BLE 5 extended, regular mode"
+#else
+                "legacy adverts only"
+#endif
+                );
   Console.printf("[INIT] Mark log: %s, drive #%lu, storage %u%% full (l = print, t = telemetry, h = help)\n",
                 markLogReady ? "ready" : "off", static_cast<unsigned long>(bootCount),
                 static_cast<unsigned>(markLogPercent));

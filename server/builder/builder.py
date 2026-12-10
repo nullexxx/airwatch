@@ -41,6 +41,13 @@ WORK = os.environ.get("AIRWATCH_WORK", "/work")
 SRC = os.path.join(WORK, "src")
 BUILD = os.path.join(WORK, "build")
 FQBN = "esp32:esp32:XIAO_ESP32S3:PSRAM=opi"
+# BLE 5 (extended adverts; long range is a switch on the board) without
+# patching NimBLE-Arduino's nimconfig.h: the define goes to every C / C++ file,
+# libraries included (the ESP32 core leaves these two properties empty).
+BLE5_FLAGS = (
+    "--build-property", "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1",
+    "--build-property", "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1",
+)
 APP_SLOT = 0x200000          # partitions.csv: each firmware slot is 2 MB
 
 
@@ -118,7 +125,9 @@ def check_once():
     update_source()
     commit = run("git", "log", "-1", "--format=%h", "--", "airwatch_v2", cwd=SRC)
     subject = run("git", "log", "-1", "--format=%s", "--", "airwatch_v2", cwd=SRC)
-    build = f"{commit}.{hashlib.sha256(secrets).hexdigest()[:4]}"
+    # the build flags are part of the name: a build made without BLE 5 (an
+    # older builder) is replaced once this builder runs
+    build = f"{commit}.{hashlib.sha256(secrets + b'|' + ' '.join(BLE5_FLAGS).encode()).hexdigest()[:4]}"
     if build == current_build():
         status("up to date", build=build)
         log(f"{build} already built")
@@ -134,7 +143,7 @@ def check_once():
     with open(os.path.join(sketch, "build_id.h"), "w", encoding="utf-8") as f:
         f.write(f'#define AIRWATCH_BUILD "{build}"\n')
     try:
-        run("arduino-cli", "compile", "--fqbn", FQBN, "--output-dir", os.path.join(BUILD, "out"), sketch)
+        run("arduino-cli", "compile", "--fqbn", FQBN, *BLE5_FLAGS, "--output-dir", os.path.join(BUILD, "out"), sketch)
         with open(os.path.join(BUILD, "out", "airwatch_v2.ino.bin"), "rb") as f:
             image = f.read()
         if not image or len(image) > APP_SLOT:

@@ -15,7 +15,7 @@
  * ARDUINO IDE SETTINGS
  *   Board:  XIAO_ESP32C3  or  XIAO_ESP32S3   (the chip is detected at build
  *   time and the right GPIO numbers are picked automatically)
- *   Built against esp32 core 3.3.12 + NimBLE-Arduino 2.5.x.
+ *   Built against esp32 core 3.3.13 + NimBLE-Arduino 2.6.0 (2.5.x also works).
  *   Storage layout: partitions.csv next to this file (3.9 MB for marks,
  *     two 2 MB firmware slots) is used automatically. The notes below are for
  *     building without it.
@@ -282,6 +282,17 @@
 // BUILD OPTIONS
 // ============================================================
 
+// BLE 5 (extended adverts; long range as a switch): on when the build passes
+// NimBLE-Arduino's switch - MYNEWT_VAL_BLE_EXT_ADV=1 from 2.6.0 on,
+// CONFIG_BT_NIMBLE_EXT_ADV=1 before (2.6.0 #undefs that one). The builder and
+// the GitHub check pass both; an Arduino IDE build passes neither.
+#if (defined(MYNEWT_VAL_BLE_EXT_ADV) && MYNEWT_VAL_BLE_EXT_ADV) || \
+    (defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV)
+  #define AIRWATCH_BLE5 1
+#else
+  #define AIRWATCH_BLE5 0
+#endif
+
 // 1 = also scan Bluetooth LE advertisements (Axon body cams, TASERs, holster
 //     sensors, etc.). Needs the NimBLE-Arduino 2.x library.
 #define ENABLE_BLE_SCAN        1
@@ -462,7 +473,7 @@ constexpr size_t   OBS_QUEUE_SIZE             = 64;
 constexpr uint32_t OBS_THROTTLE_MS            = 1000;    // aim: one report per transmitter per second
 constexpr size_t   OBS_THROTTLE_SLOTS         = 256;
 constexpr size_t   OBS_TEXT_LEN               = 32;      // SSID / BLE name characters kept (the full length)
-#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV && CONFIG_IDF_TARGET_ESP32S3
+#if AIRWATCH_BLE5 && CONFIG_IDF_TARGET_ESP32S3
 constexpr size_t   OBS_DETAIL_LEN             = 128;     // BLE 5 extended adverts are longer. Wi-Fi: WPS
 #else
 constexpr size_t   OBS_DETAIL_LEN             = 64;      // BLE: raw advert (31). Wi-Fi: WPS maker/model/name
@@ -4399,7 +4410,7 @@ static inline void bleCheckService(BleEvent& ev, bool& matched, uint16_t uuid16)
 static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
   if (!dev) return;
   bump(bleAdvertsSeen);
-#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+#if AIRWATCH_BLE5
   if (!dev->isLegacyAdvertisement()) bump(bleExtAdvertsSeen);
   if (dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED)
     bump(bleCodedAdvertsSeen);
@@ -4602,7 +4613,7 @@ AirwatchBleCallbacks bleCallbacks;
 
 // Radio modes and window for the current long-range setting.
 static void bleApplyPhy(NimBLEScan* scan) {
-#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+#if AIRWATCH_BLE5
   // NimBLE's default with BLE 5 is both modes: set it explicitly.
   scan->setPhy(bleCodedOn ? NimBLEScan::SCAN_ALL : NimBLEScan::SCAN_1M);
   scan->setWindow(bleCodedOn ? BLE_SCAN_WINDOW_CODED_MS : BLE_SCAN_WINDOW_MS);
@@ -5157,7 +5168,7 @@ static void runCommand(const char* cmd, bool fromWeb) {
     dimTick(millis(), true);
 #if ENABLE_BLE_SCAN
   } else if (strncasecmp(cmd, "ble coded", 9) == 0) {
-#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+#if AIRWATCH_BLE5
     const char* a = cmd + 9;
     while (*a == ' ') ++a;
     if (strcasecmp(a, "on") == 0 || strcasecmp(a, "off") == 0) {
@@ -7222,7 +7233,7 @@ void setup() {
                 bleReady ? "on" : "off",
                 static_cast<unsigned>(bleCodedOn ? BLE_SCAN_WINDOW_CODED_MS : BLE_SCAN_WINDOW_MS),
                 static_cast<unsigned>(BLE_SCAN_INTERVAL_MS),
-#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+#if AIRWATCH_BLE5
                 bleCodedOn ? "BLE 5 extended + long range" : "BLE 5 extended, regular mode"
 #else
                 "legacy adverts only"

@@ -44,9 +44,12 @@ FQBN = "esp32:esp32:XIAO_ESP32S3:PSRAM=opi"
 # BLE 5 (extended adverts; long range is a switch on the board) without
 # patching NimBLE-Arduino's nimconfig.h: the define goes to every C / C++ file,
 # libraries included (the ESP32 core leaves these two properties empty).
+# NimBLE-Arduino 2.6.0 reads MYNEWT_VAL_BLE_EXT_ADV (and #undefs the older
+# CONFIG_BT_NIMBLE_EXT_ADV); both are passed so either version works.
+_BLE5 = "-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1"
 BLE5_FLAGS = (
-    "--build-property", "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1",
-    "--build-property", "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1",
+    "--build-property", f"compiler.c.extra_flags={_BLE5}",
+    "--build-property", f"compiler.cpp.extra_flags={_BLE5}",
 )
 APP_SLOT = 0x200000          # partitions.csv: each firmware slot is 2 MB
 
@@ -127,7 +130,10 @@ def check_once():
     subject = run("git", "log", "-1", "--format=%s", "--", "airwatch_v2", cwd=SRC)
     # the build flags are part of the name: a build made without BLE 5 (an
     # older builder) is replaced once this builder runs
-    build = f"{commit}.{hashlib.sha256(secrets + b'|' + ' '.join(BLE5_FLAGS).encode()).hexdigest()[:4]}"
+    # the build flags and the toolchain are part of the name: a build made
+    # by an older builder (other flags or versions) is replaced
+    salt = " ".join(BLE5_FLAGS) + "|" + os.environ.get("AIRWATCH_TOOLCHAIN", "")
+    build = f"{commit}.{hashlib.sha256(secrets + b'|' + salt.encode()).hexdigest()[:4]}"
     if build == current_build():
         status("up to date", build=build)
         log(f"{build} already built")

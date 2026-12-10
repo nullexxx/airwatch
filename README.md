@@ -155,11 +155,13 @@ With [arduino-cli](https://arduino.github.io/arduino-cli/), install the core and
 libraries:
 
 ```bash
-arduino-cli core install esp32:esp32
+arduino-cli core install esp32:esp32@3.3.13
 ```
 ```bash
-arduino-cli lib install "Adafruit NeoPixel" "Adafruit GFX Library" "Adafruit SSD1306" "NimBLE-Arduino"
+arduino-cli lib install --no-deps "Adafruit NeoPixel@1.15.5" "Adafruit GFX Library@1.13.0" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "NimBLE-Arduino@2.6.0"
 ```
+(These are the versions it's tested with; `--no-deps` stops the display
+library from pulling in a newer graphics library over the pinned one.)
 
 Then compile and upload (the sketch lives in the `airwatch_v2/` folder):
 
@@ -567,7 +569,7 @@ time between them. Every mark records whether Bluetooth was running and how many
 BLE 5 adverts were heard; the Overview's Capture health shows it (a red **OFF**
 means Bluetooth failed to start). Building from the Arduino IDE gives the older
 behaviour; with `arduino-cli`, add
-`--build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1" --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1"`.
+`--build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1" --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1"`.
 
 ## Automatic firmware updates
 

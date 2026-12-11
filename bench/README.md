@@ -61,20 +61,17 @@ What to check:
 Commands: `s` summary, `l36` stay on channel 36 (`l0` cycle again), `d` radar
 channels on/off, `w200` 200 ms per channel, `v` new lines on/off, `r` clear.
 
-## 3. Later: wiring (8 wires) for the final build
+## 3. Later: the final build
 
-Five pins on the main board are free (D0, D6, D8, D9, D10); the two links use
-four. Each new board gets 5 V, GND and two data wires; updates for both go
-over those same data wires (each board keeps its old firmware to fall back to).
+Three boards side by side on one 6 x 8 cm perfboard: see
+[docs/perfboard.md](../docs/perfboard.md) for the layout, the numbered wire list
+and the steps. The links between the boards:
 
 | From | To | What |
 |---|---|---|
-| main 5V | C5 5V, Bluetooth S3 5V | power |
-| main GND | C5 GND, Bluetooth S3 GND | ground |
-| C5 D6 (TX, GPIO11) | main D8 (GPIO7) | 5 GHz data to the main board |
-| main D9 (GPIO8) | C5 D7 (RX, GPIO12) | commands and updates to the C5 |
-| Bluetooth S3 D6 (TX, GPIO43) | main D10 (GPIO9) | Bluetooth data to the main board |
+| main D8 (GPIO7) | C5 D7 (RX, GPIO12) | commands and updates to the 5 GHz board |
+| C5 D6 (TX, GPIO11) | main D9 (GPIO8) | 5 GHz data to the main board |
 | main D0 (GPIO1) | Bluetooth S3 D7 (RX, GPIO44) | commands and updates to the Bluetooth board |
+| Bluetooth S3 D6 (TX, GPIO43) | main D10 (GPIO9) | Bluetooth data to the main board |
 
-Spare on the main board afterwards: D6. Don't join the boards' 3V3 pins (each
-makes its own from 5 V). Antennas: one each, the C5's must cover 5.15-5.85 GHz.
+Plus 5 V and GND to each board from the rails. The main board's D6 stays unused.

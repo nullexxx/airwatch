@@ -137,6 +137,10 @@ you build for.
 | GPS TX | GPS VCC to 3V3. GPS RX stays unconnected. | D7 (GPIO44) |
 | Antenna | U.FL pigtail | antenna socket |
 
+Planned three-board version (a second XIAO ESP32-S3 for Bluetooth and a XIAO ESP32-C5
+for 5 GHz, side by side on one perfboard; same pins for the parts above):
+[docs/perfboard.md](docs/perfboard.md). Bench tests for the new boards: [bench/](bench/).
+
 Notes:
 - If the board reports "power dipped (brownout)" after a restart, add a 470 µF
   capacitor across 5V and GND at the XIAO, or use a better cable or charger.

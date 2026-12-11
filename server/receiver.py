@@ -33,7 +33,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from store import Store
+from store import Store, mac_siblings as siblings
 from vendors import Vendors
 
 try:
@@ -60,6 +60,9 @@ KINDS = {"marks", "alerts", "samples", "resets", "arrival", "homelog"}
 FIRMWARE = os.path.join(DATA, "firmware")
 QUIET = os.path.join(DATA, "quiet_routers.txt")
 QUIET_LOCK = threading.Lock()
+KEEP = os.path.join(DATA, "quiet_keep.txt")       # routers the owner wants to keep alerting
+AUTO_QUIET = os.environ.get("AIRWATCH_AUTO_QUIET", "1") != "0"
+AUTO_QUIET_MAX = 48                               # + up to 64 by hand: the board takes 128
 QUIET_ENTRY = re.compile(r"^([0-9A-F]{2}(?::[0-9A-F]{2}){5})@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)$")
 
 
@@ -78,22 +81,6 @@ def quiet_read():
             out.append({"mac": m.group(1), "lat": float(m.group(2)), "lon": float(m.group(3)),
                         "note": note.strip()})
     return out
-
-
-def siblings(a, b):
-    """Same rule as the board's macsAreSiblings(): another radio of the same router."""
-    try:
-        x, y = [int(h, 16) for h in a.split(":")], [int(h, 16) for h in b.split(":")]
-    except ValueError:
-        return False
-    if len(x) != 6 or len(y) != 6:
-        return False
-    d = x[5] - y[5]
-    if x[:5] == y[:5]:
-        return d != 0 and -7 <= d <= 7
-    if x[1:5] != y[1:5]:
-        return False
-    return x[0] != y[0] and bool((x[0] | y[0]) & 2) and -7 <= d <= 7
 
 
 def eastern_times(text):
@@ -158,6 +145,36 @@ def resets_read():
 def homelog_read():
     """The board's home Wi-Fi decisions (newest first): joining, waiting and why, leaving, locks."""
     return _log_lines("homelog", 80)
+
+
+def keep_read():
+    """MACs on the keep-alerting list (never quieted automatically)."""
+    try:
+        with open(KEEP, encoding="utf-8") as f:
+            return [l.split("#")[0].strip().upper() for l in f if l.split("#")[0].strip()]
+    except OSError:
+        return []
+
+
+def keep_write(macs):
+    tmp = KEEP + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("# Routers to keep alerting even when they look stationary (review page buttons).\n")
+        f.write("".join(m + "\n" for m in macs))
+    os.replace(tmp, KEEP)
+
+
+def auto_quiet_list():
+    """The routers quieting themselves right now (store.auto_quiet), minus any
+    already on the hand-made list."""
+    if not AUTO_QUIET:
+        return []
+    manual = {e["mac"] for e in quiet_read()}
+    return [e for e in STORE.auto_quiet(keep=keep_read()) if e["mac"] not in manual][:AUTO_QUIET_MAX]
+
+
+def auto_quiet_read():
+    return {"enabled": AUTO_QUIET, "auto": auto_quiet_list(), "keep": keep_read()}
 
 
 def quiet_write(entries):
@@ -388,7 +405,9 @@ class Handler(BaseHTTPRequestHandler):
     def quiet_get(self):
         if not self.token_ok("quiet list"):
             return
-        body = "".join(f"{e['mac']}@{e['lat']:.5f},{e['lon']:.5f};\n" for e in quiet_read())
+        manual, auto = quiet_read(), auto_quiet_list()
+        body = "".join(f"{e['mac']}@{e['lat']:.5f},{e['lon']:.5f};\n" for e in manual + auto)
+        log(f"quiet list sent to {self.client_address[0]}: {len(manual)} by hand + {len(auto)} automatic")
         self.reply(200, body)
 
     # ---- quiet list (review page buttons) ----
@@ -398,6 +417,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         with QUIET_LOCK:
             entries = quiet_read()
+            if "keep" in req or "unkeep" in req:          # keep-alerting list (automatic quieting)
+                mac = str(req.get("keep") or req.get("unkeep")).upper()
+                if not re.fullmatch(r"[0-9A-F]{2}(?::[0-9A-F]{2}){5}", mac):
+                    return self.reply(400, "bad address")
+                keep = [m for m in keep_read() if m != mac]
+                if "keep" in req:
+                    keep.append(mac)
+                keep_write(keep)
+                log(f"keep-alerting list changed from {self.client_address[0]}: {len(keep)} entries")
+                return self.json(auto_quiet_read())
             if "remove" in req:
                 mac = str(req["remove"]).upper()
                 entries = [e for e in entries if e["mac"] != mac]
@@ -460,6 +489,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": STORE.drives, "api/finder": STORE.finder,
             "api/drops": STORE.drops, "api/firmware": firmware_status, "api/quiet": quiet_read,
+            "api/autoquiet": auto_quiet_read,
             "api/resets": resets_read, "api/homelog": homelog_read, "api/scorecard": STORE.scorecard, "api/arrivals": arrivals_read,
             "api/moves": STORE.moves, "api/channels": STORE.channels,
         }

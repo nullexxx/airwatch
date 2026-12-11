@@ -198,4 +198,37 @@ with tempfile.TemporaryDirectory() as d:
     r = rebuilt.mark(rebuilt.marks()[0]["id"])
     assert r["saw_effective"] == "POLICE" and any(n["text"] == "it was  there" for n in r["notes"])
     srv.shutdown()
+# Automatic quiet: a generic router at one spot on 3 drives over 2+ days
+# qualifies; an Axon at the same spot, and a router at a place marked
+# POLICE, do not; the keep list overrides.
+with tempfile.TemporaryDirectory() as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "aq.db")
+    day = os.path.join(d, "2026-11-05")
+    os.makedirs(day)
+    al = []
+    for drive, date in ((1, "2026-11-01"), (2, "2026-11-02"), (3, "2026-11-03")):
+        for mac, label, lat in (("00:30:44:AA:00:01", "Cradlepoint GW", 40.7), ("00:25:DF:AA:00:02", "Axon", 40.7),
+                                ("00:30:44:BB:10:50", "Cradlepoint GW", 40.8),
+                                ("00:30:44:BB:10:51", "Cradlepoint GW", 40.9)):   # another radio of the one at 40.8
+            al.append(f'A drive={drive} up=100 time={date}T12:00:00Z tier=LOW src=WIFI mac={mac} best=-60 ch=6 dur=3 '
+                      f'seen=3 label="{label}" at={lat:.5f},-75.40000 mph=30')
+    with open(os.path.join(day, "1_drive3_alerts.log"), "w") as f:
+        f.write("\n".join(al) + "\n")
+    with open(os.path.join(day, "2_drive4_marks.log"), "w") as f:
+        f.write("#MARK drive=4 mark=1 saw=POLICE type=NO_ALERT uptime=100s heard=0 obs_dropped=0 "
+                "time=2026-11-04T12:00:00Z lat=40.80010 lon=-75.40000 mph=20 alerting=NONE\n")
+    s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    s.ingest_all()
+    aq = s.auto_quiet()
+    assert [e["mac"] for e in aq] == ["00:30:44:AA:00:01"] and aq[0]["drives"] == 3 and aq[0]["ratio"] == 1.0, aq
+    assert s.auto_quiet(keep=["00:30:44:aa:00:01"]) == []
+    receiver.STORE = s
+    receiver.QUIET, receiver.KEEP = os.path.join(d, "quiet.txt"), os.path.join(d, "keep.txt")
+    assert [e["mac"] for e in receiver.auto_quiet_list()] == ["00:30:44:AA:00:01"]
+    receiver.quiet_write([{"mac": "00:30:44:AA:00:01", "lat": 40.7, "lon": -75.4, "note": "by hand"}])
+    assert receiver.auto_quiet_list() == []                  # already on the hand-made list
+    receiver.quiet_write([])
+    receiver.keep_write(["00:30:44:AA:00:01"])
+    assert receiver.auto_quiet_list() == [] and receiver.auto_quiet_read()["keep"] == ["00:30:44:AA:00:01"]
+    del os.environ["AIRWATCH_DB"]
 print("smoke test ok")

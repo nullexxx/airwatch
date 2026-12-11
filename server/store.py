@@ -102,6 +102,29 @@ BEEP_SQL = "('HIGH','LOW','ECHO')"     # the same, for queries: alerts that made
 TIER_RANK = {"HIGH": 5, "LOW": 4, "ECHO": 3, "QUIET": 2, "SILENCED": 1}
 
 
+# Alert labels of generic router families that businesses, buses and kiosks
+# run too. Only these can be quieted automatically (auto_quiet); police-specific
+# makers (Axon, Motorola Solutions, Panasonic, docks, ALPR cameras ...) and
+# every name rule (GRTC, VSP, COVA-, govt, Sheriff ...) keep alerting.
+GENERIC_ROUTER_LABELS = ("Cradlepoint", "Sierra AirLink", "Peplink", "Pepwave")
+
+
+def mac_siblings(a, b):
+    """Same rule as the board's macsAreSiblings(): another radio of the same router."""
+    try:
+        x, y = [int(h, 16) for h in a.split(":")], [int(h, 16) for h in b.split(":")]
+    except ValueError:
+        return False
+    if len(x) != 6 or len(y) != 6:
+        return False
+    d = x[5] - y[5]
+    if x[:5] == y[:5]:
+        return d != 0 and -7 <= d <= 7
+    if x[1:5] != y[1:5]:
+        return False
+    return x[0] != y[0] and bool((x[0] | y[0]) & 2) and -7 <= d <= 7
+
+
 def strongest_tier(tiers):
     return max((t for t in tiers if t), key=lambda t: TIER_RANK.get(t, 0), default=None)
 
@@ -603,6 +626,61 @@ class Store:
                         "at_police": mac in at_police,
                         "near_police_m": round(near) if near is not None and near <= police_spot_m else None})
         out.sort(key=lambda e: (not e["stationary"], not e["watching"], -len(e["drives"])))
+        return out
+
+    def auto_quiet(self, keep=(), min_days=2, min_ratio=0.8, radius_m=300):
+        """Stationary MAYBE routers that quiet themselves (the owner's choice: it is
+        often too dark to confirm "nothing there" with the button). All of:
+        generic router family only (GENERIC_ROUTER_LABELS, its other radios too);
+        never POLICE; stationary (fixed(): 3+ drives within radius_m); on
+        min_days different days; heard on min_ratio of the drives that passed its
+        spot (a car that parks there only sometimes fails this); not heard at or
+        within 500 m of a POLICE mark; never seen moving; not on the keep list.
+        Silent only within radius_m of its spot on the board, still logged, and
+        it drops off by itself as soon as any of this stops being true."""
+        keep = {k.upper() for k in keep}
+        fx = self.fixed()
+        movers = {m["mac"] for m in self.moves(min_places=3)}
+        with self.db() as c:
+            labels, days, track = {}, {}, {}
+            for r in c.execute("SELECT mac, label, time FROM alerts"):
+                labels.setdefault(r["mac"], set()).add(r["label"] or "")
+                if r["time"]:
+                    days.setdefault(r["mac"], set()).add(r["time"][:10])
+            for r in c.execute("SELECT mac, label FROM lines WHERE kind IN ('ALERT','EARLIER')"):
+                labels.setdefault(r["mac"], set()).add(r["label"] or "")
+            # where each drive went: everything with a position on it
+            for r in c.execute("SELECT drive, lat, lon, from_lat, from_lon, to_lat, to_lon FROM alerts"):
+                for la, lo in ((r["lat"], r["lon"]), (r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])):
+                    if la is not None:
+                        track.setdefault(r["drive"], []).append((la, lo))
+            for r in c.execute("SELECT drive, lat, lon FROM marks WHERE lat IS NOT NULL"):
+                track.setdefault(r["drive"], []).append((r["lat"], r["lon"]))
+        risky = [f for f in fx if f["at_police"] or f["near_police_m"] is not None or f["tier"] == "HIGH"]
+        def generic(mac):
+            ls = labels.get(mac, set())
+            return bool(ls) and all(l.startswith(GENERIC_ROUTER_LABELS) for l in ls)
+        out = []
+        for f in fx:
+            mac = f["mac"]
+            if (not f["stationary"] or f["tier"] != "LOW" or f["at_police"] or f["near_police_m"] is not None
+                    or mac in keep or mac in movers or not generic(mac)):
+                continue
+            sibs = [m for m in labels if m != mac and mac_siblings(m, mac)]
+            if any(not generic(m) for m in sibs) or any(mac_siblings(r["mac"], mac) for r in risky):
+                continue
+            if len(days.get(mac, ())) < min_days:
+                continue
+            passed = {d for d, pts in track.items()
+                      if any(dist_m(f["lat"], f["lon"], la, lo) <= radius_m for la, lo in pts)}
+            heard = set(f["drives"]) & passed
+            ratio = len(heard) / max(len(passed), 1)
+            if ratio < min_ratio:
+                continue
+            out.append({"mac": mac, "lat": f["lat"], "lon": f["lon"], "ssid": f["ssid"], "label": f["label"],
+                        "drives": len(f["drives"]), "days": len(days[mac]), "passed": len(passed),
+                        "ratio": round(ratio, 2), "spread_m": f["spread_m"]})
+        out.sort(key=lambda e: (-e["drives"], e["mac"]))
         return out
 
     def moves(self, place_m=500, min_places=3, with_you_m=1000):

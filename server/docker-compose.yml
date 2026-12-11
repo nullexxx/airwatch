@@ -17,6 +17,7 @@ services:
       # If ./data is on NFS or SMB: keep the database on local disk instead
       # (uncomment this and the airwatch-db lines below).
       # AIRWATCH_DB: "/db/airwatch.db"
+      # AIRWATCH_AUTO_QUIET: "0"           # stop stationary MAYBE routers quieting themselves
     volumes:
       - ./data:/data
       # - airwatch-db:/db

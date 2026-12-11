@@ -268,7 +268,8 @@ async repeat(){
     <td>${e.police_drives.join(", ")}</td><td>${e.other_drives.join(", ")||"none"}</td><td>${e.best}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Needs police sightings in at least two places, on two drives.</td></tr>'}</tbody></table></div></div>`;
 },
 async fixed(){
-  const [f,q,mv]=await Promise.all([get("api/fixed"),get("api/quiet"),get("api/moves")]),quiet=new Set(q.map(e=>e.mac));
+  const [f,q,mv,aq]=await Promise.all([get("api/fixed"),get("api/quiet"),get("api/moves"),get("api/autoquiet")]),quiet=new Set(q.map(e=>e.mac));
+  const auto=new Map(aq.auto.map(e=>[e.mac,e])),kept=new Set(aq.keep);
   // quiet through another radio of the same router, listed near this spot (what the board does)
   const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
@@ -281,6 +282,8 @@ async fixed(){
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
     <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
+      :auto.has(e.mac)?`<span class="t-QUIET" title="Quiets itself: see Automatic quiet below">auto-quiet</span> <button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button>`
+      :kept.has(e.mac)?`<span class="msg">kept alerting</span> <button class="b" data-unkeep="${esc(e.mac)}" ${qb}>allow auto-quiet</button>`
       :viaSib(e)?`<span class="t-QUIET" title="Another radio of the same router is on the quiet list">quiet (via ${esc(viaSib(e).mac)})</span>`
       :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
       :e.near_police_m!=null?`<span class="t-HIGH" title="Within ${e.near_police_m} m of a place you marked police: officers park in the same spots">near a police spot: can't quiet</span>`
@@ -293,6 +296,18 @@ async fixed(){
    Police-type vendors and anything that alerted come first. Phones with changing addresses are left out. Review only: nothing changes on the board.</p>
    <div class="scroll"><table><thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Places</th><th class="s">Drives</th><th class="s">With you</th><th class="s">Last heard</th><th></th></tr></thead>
    <tbody id="mvb"></tbody></table></div></div>
+   <div class="card" style="margin-top:12px"><b>Automatic quiet</b> <span class="msg">(${aq.enabled?`${aq.auto.length} now`:"switched off on the server (AIRWATCH_AUTO_QUIET=0)"})</span>
+   <p class="msg">MAYBE routers that quiet themselves, so you don't need the NOTHING button in the dark. All of these must hold: a generic router
+   (Cradlepoint, Sierra AirLink, Peplink - never Axon, Motorola Solutions, docks, ALPR or a police-type name); never POLICE; the same spot (within 300 m) on
+   3+ drives on 2+ different days; heard on 80% or more of the drives that passed that spot (a car that only sometimes parks there doesn't qualify); never at
+   or within 500 m of a place you marked police; never seen moving. Like the Quiet button it is silent only within 300 m of that spot and stays in the logs,
+   and it drops off by itself if any of that changes. <b>keep alerting</b> stops it for one router.</p>
+   ${aq.auto.length?`<div class="scroll"><table><thead><tr><th>Device</th><th>Drives</th><th>Days</th><th>Passes heard</th><th>Spread</th><th></th><th></th></tr></thead><tbody>
+   ${aq.auto.map(e=>`<tr><td>${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${e.drives}</td><td>${e.days}</td>
+    <td>${Math.round(e.ratio*100)}% <span class="msg">of ${e.passed}</span></td><td>${e.spread_m} m</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td><button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button></td></tr>`).join("")}</tbody></table></div>`
+   :'<p class="msg">Nothing qualifies right now.</p>'}
+   ${aq.keep.length?`<p class="msg">Kept alerting: ${aq.keep.map(m=>`<span class="mono">${esc(m)}</span> <button class="b" data-unkeep="${esc(m)}" ${qb}>allow</button>`).join(" ")}</p>`:""}</div>
    <div class="card" style="margin-top:12px"><b>Quiet list</b> <span class="msg">(${q.length} of 64; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>
    <table><tbody id="fxq">${q.map(e=>`<tr><td class="mono">${esc(e.mac)}</td><td>${esc(e.note)}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td><button class="b" data-rm="${esc(e.mac)}" ${qb}>remove</button></td></tr>`).join("")||'<tr><td class="msg">Empty.</td></tr>'}</tbody></table></div>`;
@@ -302,8 +317,9 @@ async fixed(){
     <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`drive ${w.drive}: ${w.km} km`).join("<br>"):'<span class="msg">no</span>'}</td>
     <td data-v="${esc(e.last||"")}">${when(e.last)}</td><td>${mapLink(e.lat,e.lon)}</td></tr>`).join("")||'<tr><td colspan="7" class="msg">Nothing yet.</td></tr>'};
   $("#mvall").onchange=drawMv;drawMv();
-  $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm]");if(!b)return;b.disabled=true;
-   try{await post("api/quiet",b.dataset.add?{add:JSON.parse(b.dataset.add)}:{remove:b.dataset.rm});await LOADERS.fixed()}
+  $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm],[data-keep],[data-unkeep]");if(!b)return;b.disabled=true;
+   const body=b.dataset.add?{add:JSON.parse(b.dataset.add)}:b.dataset.rm?{remove:b.dataset.rm}:b.dataset.keep?{keep:b.dataset.keep}:{unkeep:b.dataset.unkeep};
+   try{await post("api/quiet",body);await LOADERS.fixed()}
    catch(err){b.disabled=false;alert("Could not change the quiet list: "+err.message)}};
 },
 async "map-tab"(){

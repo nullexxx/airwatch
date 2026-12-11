@@ -276,7 +276,7 @@ position decides:
   home area. A "drove off" exit that was wrong clears itself once you're
   parked with your Wi-Fi in view, and a crash or power dip while joining just
   retries (20 s, 40 s … up to 5 min) — neither needs a power cycle.
-- The Overview's **Home Wi-Fi log** shows every decision (joining and why,
+- The Board tab's **Home Wi-Fi log** shows every decision (joining and why,
   why it isn't joining while your Wi-Fi is in view, leaving and why), with the
   distance from the home spot. It's kept on the board and sent on the next
   arrival, so a sync that didn't happen by itself can be traced. The export
@@ -358,7 +358,7 @@ home Wi-Fi.
   scans every channel if that access point hasn't accepted it within 6 s. Most
   of the remaining join time is usually getting an IP address from the router;
   `HOME_STATIC_IP` in `secrets.h` (with a matching reservation in the router)
-  skips that. The Overview's **Arrivals home** table splits each join into
+  skips that. The Board tab's **Arrivals home** table splits each join into
   "connect" and "address" so you can see which part is slow.
 - **You don't have to wait in the driveway.** If you turn the car off
   mid-upload, the logs stay on the board and go first next time. An update cut
@@ -392,7 +392,7 @@ allowed to connect into your main network. Allow the board's address to reach
 the receiver on TCP port 8077, or run the receiver on the board's network.
 
 The board also sends its record of crashes and power dips (shown on the
-Overview), and fetches the review page's quiet list.
+Board tab), and fetches the review page's quiet list.
 
 Besides marks and alerts, the board also sends **background samples**: every 3
 minutes while driving it silently saves a snapshot like a mark, without sound or
@@ -400,20 +400,17 @@ a button press. These are the "normal traffic" the signature finder compares
 police sightings against, so it gets sharper with every drive. They're kept
 out of your marks lists, cleared by ERASE, and capped at 2 MB between uploads.
 
-**3. Review.** Open `http://<that machine>:8077`. The page has these tabs:
+**3. Review.** Open `http://<that machine>:8077` (works on a phone too: tables turn into cards, and the search box at the top filters whatever is on screen). Long explanations sit behind a small "What is this?" on each card. The tabs:
 
 | Tab | Shows |
 |---|---|
-| Overview | totals: drives, marks, confirmed, missed, false alarms; firmware build and updates; crashes and power dips the board reported; capture health per drive (lost frames, frames too long to read whole, how full the buffers got, devices pushed out) and which Wi-Fi channels networks say they're on versus where they were caught |
+| Home | **Needs you**: new drives and marks since you last looked, stationary routers you could quiet, routers quieting themselves, possible new signatures, and board problems (only when there are some). Then the totals |
+| Drives | every drive (when, how long, POLICE / MAYBE alerts, your marks); open one for its route on a map with the alerts and marks, and everything that alerted in time order with your marks in between (tap an alert for its signal over time, a mark for everything heard). **Map of everything**: marks, alert positions and fixed routers on OpenStreetMap |
 | Marks | every mark, newest first; click one to fix a mis-tap (Police / Nothing) or add a note, and to see everything heard, with vendor names, when each device was first and last heard, and how often it turns up elsewhere (click any column to sort) |
-| Police sightings | for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, heard for a while as you drove (in the vehicle rather than a house you passed), police-type vendor, and not home or store Wi-Fi |
-| Signature finder | every logged detail (network names, names devices searched for or joined, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add. Also a Wi-Fi fingerprint of each device's beacon layout and Bluetooth maker data, recorded for discovery only. Candidates seen on fewer than 3 drives are flagged "too early"; background samples taken during an alert are left out of the comparison |
-| Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
-| Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
-| Scorecard | every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete |
-| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 1,000 ft of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within a third of a mile of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building. **Automatic quiet**: generic routers (Cradlepoint, Sierra AirLink, Peplink; never police-specific makers or police-type names) that only ever alerted MAYBE, at the same spot on 3+ drives over 2+ days, on at least 80% of the drives that passed that spot, and nowhere near a place you marked police, quiet themselves the same way (1,000 ft, still logged) and drop off by themselves if any of that changes; **keep alerting** exempts one, `AIRWATCH_AUTO_QUIET: "0"` on the receiver turns it off. Below it, **Moves around**: devices heard at 3+ places at least a third of a mile apart (a vehicle, not a building), flagged when one travelled two-thirds of a mile or more of your route with you; police-type and alerting ones first. Review only |
-| Map | marks, alert positions and fixed routers on OpenStreetMap |
-| Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
+| Analysis | **Police sightings**: for each mark where you saw police, what was heard there, ranked: rare elsewhere, strong, heard for a while as you drove (in the vehicle rather than a house you passed), police-type vendor, and not home or store Wi-Fi. **Signature finder**: every logged detail (network names, names devices searched for or joined, vendor, beacon vendor codes, WPS model, Bluetooth company / services / name) counted at police sightings versus everywhere else; the top of the list is a candidate signature, with a ready-made line to add. Also a Wi-Fi fingerprint of each device's beacon layout and Bluetooth maker data, recorded for discovery only. Candidates seen on fewer than 3 drives are flagged "too early"; background samples taken during an alert are left out of the comparison. **Scorecard**: every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete. **Alerted on 2+ drives**: devices that beeped on several drives and what you said each time; transmitters heard where you saw police in different places. **Alert journal**: every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
+| Routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 1,000 ft of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within a third of a mile of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building. **Automatic quiet**: generic routers (Cradlepoint, Sierra AirLink, Peplink; never police-specific makers or police-type names) that only ever alerted MAYBE, at the same spot on 3+ drives over 2+ days, on at least 80% of the drives that passed that spot, and nowhere near a place you marked police, quiet themselves the same way (1,000 ft, still logged) and drop off by themselves if any of that changes; **keep alerting** exempts one, `AIRWATCH_AUTO_QUIET: "0"` on the receiver turns it off. Below it, **Moves around**: devices heard at 3+ places at least a third of a mile apart (a vehicle, not a building), flagged when one travelled two-thirds of a mile or more of your route with you; police-type and alerting ones first. Review only |
+| Board | firmware build and updates; arrivals home (how long each sync took); the Home Wi-Fi log; crashes and power dips the board reported; capture health per drive (lost frames, frames too long to read whole, how full the buffers got, devices pushed out, Bluetooth) and which Wi-Fi channels networks say they're on versus where they were caught |
+| Export | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 
 **Times** on the review page, the board's page, the server's own log and the
 upload file names are all US Eastern (EST, or EDT in summer), whatever time
@@ -488,7 +485,7 @@ accepts the same commands.
 | `m` | mute / unmute |
 | `led` | LED colour test |
 | `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |
-| `ble coded on` / `ble coded off` | also listen for BLE 5 long-range (Coded PHY) adverts. Off by default: listening to both radio modes takes time from regular Bluetooth and Wi-Fi. The Overview's Capture health shows how many were heard |
+| `ble coded on` / `ble coded off` | also listen for BLE 5 long-range (Coded PHY) adverts. Off by default: listening to both radio modes takes time from regular Bluetooth and Wi-Fi. The Board tab's Capture health shows how many were heard |
 | `w` / `a` / `x` | home web mode / road access / leave web mode |
 | `h` | help |
 
@@ -582,7 +579,7 @@ hears **extended adverts** (longer, newer-style Bluetooth messages) on the
 regular radio mode, at the same listening time as before. **Long range** (Coded
 PHY) is a switch, `ble coded on`, because listening to both modes splits the
 time between them. Every mark records whether Bluetooth was running and how many
-BLE 5 adverts were heard; the Overview's Capture health shows it (a red **OFF**
+BLE 5 adverts were heard; the Board tab's Capture health shows it (a red **OFF**
 means Bluetooth failed to start). Building from the Arduino IDE gives the older
 behaviour; with `arduino-cli`, add
 `--build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1" --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1"`.
@@ -604,13 +601,13 @@ Add the `airwatch-builder` service (it is already in
    a new build is on probation. If it crashes 3 times in that time, the board
    switches back to the previous firmware, which is still in the other slot.
    It never installs that build again; the next commit gets a new name. The
-   review page Overview says when this happened. Brownouts (the car supply
+   review page Board tab says when this happened. Brownouts (the car supply
    dipping) don't count as crashes. A freeze does: if the main loop stops for
    60 s while listening (5 min in home mode), the board restarts itself.
 
 The build name is the commit of the last firmware change plus 4 characters
 from `secrets.h`, e.g. `2ae04f6.9c1d`. The Status tab on the board, the boot
-log and the review page Overview all show it. A commit that only changes the
+log and the review page Board tab all show it. A commit that only changes the
 server doesn't cause an update.
 
 **Set up once:**
@@ -619,9 +616,9 @@ server doesn't cause an update.
   Otherwise Docker creates an empty folder called `secrets.h`. In Arcane, put
   it in the project's folder on the host.
 - Redeploy the stack. The first build takes a few minutes; the review page
-  Overview shows `Builder: built`.
+  Board tab shows `Builder: built`.
 - Install that first build by hand, because the firmware on the board now
-  doesn't know how to update itself yet. Download it from the Overview
+  doesn't know how to update itself yet. Download it from the Board tab
   (`download` link) and upload it on the board's web page, Firmware tab. Or
   flash by USB as usual.
 

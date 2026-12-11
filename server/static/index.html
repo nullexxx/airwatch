@@ -12,50 +12,83 @@
 :root{--bg:#0f1216;--card:#171b21;--line:#262c35;--fg:#e3e7ec;--mute:#8b95a3;--acc:#5aa9ff;
 --hit:#3fb950;--miss:#f85149;--false:#d29922;--none:#6e7681;--high:#f85149;--low:#d29922;--echo:#5aa9ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-header{position:sticky;top:0;z-index:1000;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 16px}
-h1{font-size:17px;margin:0 0 8px}nav{display:flex;gap:6px;flex-wrap:wrap}
-nav button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 11px;cursor:pointer;font:inherit}
+header{position:sticky;top:0;z-index:1000;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 16px}
+.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+h1{font-size:17px;margin:0}
+#gq{flex:1;min-width:160px;max-width:340px}
+.tb{font-size:13px;padding:4px 10px;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px}
+nav{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav button{flex:none;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
 nav button.on{background:var(--acc);border-color:var(--acc);color:#000;font-weight:600}
-main{padding:14px 16px;max-width:1200px;margin:0 auto}section{display:none}section.on{display:block}
+.subnav{display:flex;gap:4px;overflow-x:auto;margin:0 0 12px;border-bottom:1px solid var(--line);scrollbar-width:none}
+.subnav button{flex:none;background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);padding:6px 10px;cursor:pointer;font:inherit}
+.subnav button.on{color:var(--fg);border-bottom-color:var(--acc);font-weight:600}
+main{padding:14px 16px;max-width:1200px;margin:0 auto}section,.leaf{display:none}section.on,.leaf.on{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 12px}
+.card>b:first-child{font-size:15px}
 .msg{color:var(--mute);margin:4px 0 10px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.mac{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--mute)}
+details.help{margin:2px 0 10px}details.help summary{cursor:pointer;color:var(--acc);font-size:12px;list-style:none;display:inline-block}
+details.help summary::-webkit-details-marker{display:none}details.help summary:before{content:"ⓘ ";}
+details.help[open] summary{margin-bottom:4px}details.help .msg{margin:4px 0 6px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--mute);font-weight:500;font-size:12px}tr.click{cursor:pointer}tr.click:hover{background:#1d232b}
 .tag{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:600;color:#000}
 .k-hit{background:var(--hit)}.k-miss{background:var(--miss)}.k-false{background:var(--false)}.k-none,.k-unknown{background:var(--none)}
-.t-HIGH{color:var(--high)}.t-LOW{color:var(--low)}.t-ECHO,.t-QUIET{color:var(--echo)}.t-IGNORED_FLEET{color:var(--mute)}
-.stats{display:flex;gap:10px;flex-wrap:wrap}.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:120px}
-.stat b{display:block;font-size:22px}.stat span{color:var(--mute);font-size:12px}
+.t-HIGH{color:var(--high)}.t-LOW{color:var(--low)}.t-ECHO,.t-QUIET{color:var(--echo)}.t-IGNORED_FLEET,.t-SILENCED{color:var(--mute)}.t-OK{color:var(--hit)}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:0 0 12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+.stat b{display:block;font-size:20px}.stat span{color:var(--mute);font-size:12px}
 input[type=search],select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;width:100%;max-width:420px}
 .btn{background:var(--acc);color:#000;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
-.detail td{background:#12161b}.hint{color:var(--hit);font-weight:600}.home{color:var(--mute)}
-#map{height:72vh;border-radius:10px;border:1px solid var(--line)}
-.legend span{margin-right:12px}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+button.b{padding:2px 9px;font-size:12px;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
+.detail td{background:#12161b}.hint{color:var(--hit);font-weight:600}
+#map,#dmap{height:62vh;border-radius:10px;border:1px solid var(--line)}
+.legend span{margin-right:12px;display:inline-block}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
 .scroll{overflow-x:auto}a{color:var(--acc)}
 th.s{cursor:pointer;user-select:none}th.s:after{content:" ↕";opacity:.35}th.s.asc:after{content:" ↑";opacity:1}th.s.desc:after{content:" ↓";opacity:1}
 svg.tl{display:block}svg.tl .ax{stroke:var(--line)}svg.tl text{fill:var(--mute);font-size:10px}
+.need{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line)}.need:last-child{border-bottom:0}
+.need .ic{flex:none;width:18px;text-align:center}.need .tx{flex:1}.need a.go{flex:none;white-space:nowrap}
+.ok{color:var(--hit)}.warn{color:var(--low)}.bad{color:var(--high)}
+.tabq{display:none}
+.hidden-by-search{display:none!important}
+/* Phones: wide tables become a stack of small cards (each cell labelled with its column). */
+@media (max-width:700px){
+ main{padding:10px}header{padding:8px 10px}h1{font-size:15px}
+ table.st thead{display:none}
+ table.st,table.st tbody,table.st tr,table.st td{display:block;width:100%}
+ table.st tr{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;padding:6px 10px;background:var(--card)}
+ table.st td{border:0;padding:2px 0}
+ table.st td[data-l]:not([data-l=""]){position:relative;padding-left:92px;min-height:20px}
+ table.st td[data-l]:not([data-l=""])::before{content:attr(data-l);position:absolute;left:0;top:4px;width:84px;color:var(--mute);font-size:11px;line-height:1.2}
+ .need{flex-wrap:wrap}.need a.go{flex-basis:100%;padding-left:28px}
+ .legend{font-size:12px}
+ table.st tr.detail{padding:6px}table.st tr.detail td::before{display:none}
+ td.mono,div.mono{word-break:break-all}
+ .stats{grid-template-columns:repeat(3,1fr)}.stat{padding:6px 8px}.stat b{font-size:17px}
+ #map,#dmap{height:55vh}
+}
 </style>
 </head>
 <body>
 <header>
-<h1>AirWatch Review <span class="msg" style="font-size:12px;font-weight:400">times in Eastern</span> <button id="refresh" title="Load everything again" style="font-size:13px;padding:3px 10px;margin-left:8px;vertical-align:middle;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px">refresh</button></h1>
+<div class="top"><h1>AirWatch Review</h1><span class="msg" style="margin:0;font-size:12px">times in Eastern</span>
+<input type="search" id="gq" placeholder="Search this page"><button id="refresh" class="tb" title="Load everything again">refresh</button></div>
 <nav id="nav"></nav>
 </header>
-<main>
-<section id="overview"></section>
-<section id="marks"></section>
-<section id="police"></section>
-<section id="finder"></section>
-<section id="journal"></section>
-<section id="repeat"></section>
-<section id="score"></section>
-<section id="fixed"></section>
-<section id="map-tab"><div class="card"><div class="legend" id="legend"></div></div><div id="map"></div></section>
-<section id="export"></section>
-</main>
+<main id="main"></main>
 <script>
-const TABS=[["overview","Overview"],["marks","Marks"],["police","Police sightings"],["finder","Signature finder"],["journal","Alert journal"],
-["repeat","Repeat offenders"],["score","Scorecard"],["fixed","Fixed routers"],["map-tab","Map"],["export","Export for Claude"]];
+// ---- layout: top tabs, each with one or more views ----
+const TABS=[
+ {id:"home",label:"Home",views:[["home","Home"]]},
+ {id:"drives",label:"Drives",views:[["drives","Drives"],["allmap","Map of everything"]]},
+ {id:"marks",label:"Marks",views:[["marks","Marks"]]},
+ {id:"analysis",label:"Analysis",views:[["police","Police sightings"],["finder","Signature finder"],["score","Scorecard"],["repeat","Alerted on 2+ drives"],["journal","Alert journal"]]},
+ {id:"routers",label:"Routers",views:[["fixed","Fixed routers"]]},
+ {id:"board",label:"Board",views:[["board","Board health"]]},
+ {id:"export",label:"Export",views:[["export","Export for Claude"]]}];
+const VIEW_TAB={};TABS.forEach(t=>t.views.forEach(([v])=>VIEW_TAB[v]=t.id));
 const KIND={hit:"Confirmed",miss:"Missed",false:"False alarm",none:"Nothing there",unknown:"?"};
 const $=s=>document.querySelector(s);
 // Distances are kept in metres; shown in feet (short) or miles.
@@ -71,12 +104,24 @@ const sib=(a,b)=>{const x=a.split(":").map(h=>parseInt(h,16)),y=b.split(":").map
  return x[0]!==y[0]&&((x[0]|y[0])&2)!==0&&d>=-7&&d<=7};
 const distM=(a,b,c,d)=>{const dy=(a-c)*111320,dx=(b-d)*111320*Math.cos(a*Math.PI/180);return Math.sqrt(dx*dx+dy*dy)};
 const TZ="America/New_York";   // every time on this page is US Eastern (EST/EDT), whatever the device is set to
-const when=t=>t?new Date(t).toLocaleString("en-US", {timeZone:TZ,month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
+const when=t=>t?new Date(t).toLocaleString("en-US",{timeZone:TZ,month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"no GPS time";
+const clock=t=>t?new Date(t).toLocaleTimeString("en-US",{timeZone:TZ,hour:"numeric",minute:"2-digit",second:"2-digit"}):"";
+const hm=t=>t?new Date(t).toLocaleTimeString("en-US",{timeZone:TZ,hour:"numeric",minute:"2-digit"}):"";
+const day=t=>t?new Date(t).toLocaleDateString("en-US",{timeZone:TZ,weekday:"short",month:"short",day:"numeric"}):"";
+const dur=s=>s==null?"":s<60?Math.round(s)+" s":s<3600?Math.round(s/60)+" min":Math.floor(s/3600)+" h "+Math.round(s%3600/60)+" min";
 const kindTag=k=>`<span class="tag k-${k}">${KIND[k]||k}</span>`;
-const tier=t=>`<span class="t-${esc(t)}">${esc(t==="ECHO"?"MINOR":t==="LOW"?"MAYBE":t==="HIGH"?"POLICE":t==="IGNORED_FLEET"?"SILENCED":t)}</span>`;
+const TIERW={ECHO:"MINOR",LOW:"MAYBE",HIGH:"POLICE",IGNORED_FLEET:"SILENCED"};
+const tier=t=>`<span class="t-${esc(t)}">${esc(TIERW[t]||t)}</span>`;
 const mapLink=(la,lo)=>la!=null?`<a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=18/${la}/${lo}">map</a>`:"";
+// Maker names, shortened for reading; the full registry name is in the tooltip.
+const vend=v=>{if(!v)return"";const short=String(v).split(" · ").map(p=>p
+  .replace(/,?\s*\b(Inc|LLC|Ltd|Limited|Corporation|Corp|Co|GmbH|AG|S\.?A|Incorporated|Company)\b\.?/gi,"")
+  .replace(/\s*,\s*$/,"").replace(/\s{2,}/g," ").trim().replace(/^CradlePoint$/i,"Cradlepoint")).join(" · ");
+ return `<span title="${esc(v)}">${esc(short)}</span>`};
+// Long explanations: one tap away instead of always on screen.
+const help=html=>`<details class="help"><summary>What is this?</summary><div class="msg">${html}</div></details>`;
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 const loaded={};
-const clock=t=>t?new Date(t).toLocaleTimeString("en-US", {timeZone:TZ,hour:"numeric",minute:"2-digit",second:"2-digit"}):"";
 // Click a column header to sort (numbers numerically, everything else as text).
 document.addEventListener("click",e=>{const th=e.target.closest("th.s");if(!th)return;const tb=th.closest("table").tBodies[0];
   const i=[...th.parentNode.children].indexOf(th),asc=!th.classList.contains("asc");
@@ -93,43 +138,131 @@ function spark(tl,w=140,h=28,axes=false){if(!tl||!tl.length)return"";const lo=-1
    <text x="0" y="${Y(-60)+3}">-60</text><text x="0" y="${Y(-90)+3}">-90</text><text x="${pad}" y="${h-2}">0 s</text><text x="${w-30}" y="${h-2}">${tl.length-1} s</text>`:"";
   return `<svg class="tl" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${ax}<path d="${d}" fill="none" stroke="var(--acc)" stroke-width="1.5"/>${dots}</svg>`}
 
-function show(id){
-  document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===id));
-  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===id));
-  location.hash=id; if(!loaded[id]){loaded[id]=true;(LOADERS[id]||(()=>{}))().catch(e=>{$("#"+id).innerHTML=`<p class="msg">${esc(e.message)}</p>`})}
-  if(id==="map-tab"&&window._map)setTimeout(()=>_map.invalidateSize(),50);
+// ---- page skeleton ----
+$("#nav").innerHTML=TABS.map(t=>`<button data-t="${t.id}">${t.label}</button>`).join("");
+$("#main").innerHTML=TABS.map(t=>`<section id="t-${t.id}">${t.views.length>1?`<div class="subnav">${t.views.map(([v,l])=>`<button data-v="${v}">${l}</button>`).join("")}</div>`:""}
+ ${t.views.map(([v])=>v==="allmap"?`<div class="leaf" id="allmap"><div class="card"><div class="legend" id="legend"></div></div><div id="map"></div></div>`:`<div class="leaf" id="${v}"></div>`).join("")}</section>`).join("");
+const lastView={};   // per tab: the view last shown
+let current="home",driveOpen=null;
+function show(view,arg){
+  const tab=VIEW_TAB[view]||"home";view=VIEW_TAB[view]?view:"home";current=view;lastView[tab]=view;
+  document.querySelectorAll("main>section").forEach(s=>s.classList.toggle("on",s.id==="t-"+tab));
+  document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===tab));
+  document.querySelectorAll(`#t-${tab} .subnav button`).forEach(b=>b.classList.toggle("on",b.dataset.v===view));
+  document.querySelectorAll(`#t-${tab} .leaf`).forEach(l=>l.classList.toggle("on",l.id===view));
+  const hash=view+(arg!=null?"/"+arg:"");if(location.hash.slice(1)!==hash)history.replaceState(null,"","#"+hash);
+  if(view==="drives"){driveView(arg);return}
+  if(!loaded[view]){loaded[view]=true;(LOADERS[view]||(()=>Promise.resolve()))().then(()=>applySearch()).catch(e=>{$("#"+view).innerHTML=`<p class="msg">${esc(e.message)}</p>`})}
+  else applySearch();
+  if(view==="allmap"&&window._map)setTimeout(()=>_map.invalidateSize(),50);
 }
-$("#nav").innerHTML=TABS.map(([id,l])=>`<button data-t="${id}">${l}</button>`).join("");
-$("#refresh").onclick=()=>{for(const k in loaded)delete loaded[k];const id=(location.hash||"#overview").slice(1);show(TABS.some(t=>t[0]===id)?id:"overview")};
-$("#nav").onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
+function route(){const [v,a]=(location.hash.slice(1)||"home").split("/");show(v,a)}
+$("#nav").onclick=e=>{const t=e.target.closest("[data-t]");if(!t)return;const tab=TABS.find(x=>x.id===t.dataset.t);show(lastView[tab.id]||tab.views[0][0],tab.id==="drives"&&lastView.drives==="drives"?driveOpen:undefined)};
+$("#main").addEventListener("click",e=>{const b=e.target.closest(".subnav [data-v]");if(b)show(b.dataset.v)});
+$("#refresh").onclick=()=>{for(const k in loaded)delete loaded[k];route()};
+window.addEventListener("hashchange",route);
+
+// ---- one search box for whatever is on screen ----
+// Views with their own (deeper) filter get the text; everywhere else rows and cards are hidden.
+function applySearch(){const q=$("#gq").value.trim().toLowerCase(),el=$("#"+current);if(!el)return;
+  const own=el.querySelector("input.tabq");if(own){if(own.value!==q){own.value=q;own.dispatchEvent(new Event("input"))}return}
+  el.querySelectorAll("tbody>tr:not(.detail),.fcard").forEach(r=>r.classList.toggle("hidden-by-search",!!q&&!r.textContent.toLowerCase().includes(q)))}
+$("#gq").addEventListener("input",applySearch);
+
+// ---- phone layout: label every table cell with its column name ----
+function stackify(root){root.querySelectorAll("table").forEach(t=>{const hs=t.tHead?[...t.tHead.rows[0].cells].map(c=>c.textContent.replace(/[↕↑↓]/g,"").trim()):null;
+  if(!hs)return;t.classList.add("st");[...t.tBodies].forEach(tb=>[...tb.rows].forEach(r=>{if(r.classList.contains("detail"))return;
+   [...r.cells].forEach((c,i)=>{if(!c.hasAttribute("data-l"))c.setAttribute("data-l",hs[i]||"")})}))})}
+let stackQueued=false;new MutationObserver(()=>{if(stackQueued)return;stackQueued=true;requestAnimationFrame(()=>{stackQueued=false;stackify($("#main"))})})
+ .observe($("#main"),{childList:true,subtree:true});
+
+// ---- shared pieces ----
+function journalRow(a,i){return `<tr class="click" data-i="${i}"><td data-v="${esc(a.time||"")}">${when(a.time)}<div class="msg">drive ${a.drive}</div></td><td data-v="${esc(a.end||"")}">${clock(a.end)}</td>
+  <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}
+  <div class="mac">${esc(a.src)} ${esc(a.mac)} · ${vend(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" style="background:var(--low)" title="Heard together with other police-type gear">cluster</span>':""}</td>
+  <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?dist(a.moved):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`}
+function alertDetail(a){return `${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
+   a long flat line = something moving with you; a short sharp spike = something passing the other way.</p>`:'<p class="msg">No signal timeline (logged before the board recorded them).</p>'}
+   ${a.from_lat!=null?`<p class="msg">First heard ${mapLink(a.from_lat,a.from_lon)}, strongest ${mapLink(a.lat,a.lon)}, last heard ${mapLink(a.to_lat,a.to_lon)}.</p>`:""}`}
+const JHEAD=`<th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th class="s" title="How far you drove while hearing it: a roadside router is a few hundred feet">Moved</th><th></th>`;
+function toggleAlert(tbody,alerts){tbody.onclick=e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
+  if(nx&&nx.classList.contains("detail")){nx.remove();return}const d=document.createElement("tr");d.className="detail";
+  d.innerHTML=`<td colspan="9">${alertDetail(alerts[+tr.dataset.i])}</td>`;tr.after(d)}}
+function markRow(m){return `<tr class="click" data-id="${m.id}"><td>Drive ${m.drive} · ${m.mark}${m.followup_of?" (follow-up)":""}</td><td>${when(m.time)}</td><td>${kindTag(m.kind)}</td>
+  <td>${m.alert_lines.length?m.alert_lines.map(a=>`${tier(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}`).join("<br>"):'<span class="msg">nothing</span>'}</td>
+  <td>${m.mph!=null?Math.round(m.mph)+" mph":""}</td><td>${mapLink(m.lat,m.lon)}</td></tr>`}
+// A mark inside a drive's timeline (same 9 columns as an alert row).
+function markLine(m){return `<tr class="click" data-id="${m.id}" style="background:#1a2230"><td data-l="" data-v="${esc(m.time||"")}">${clock(m.time)}</td><td data-l=""></td>
+  <td data-l="" colspan="4"><b>You pressed</b> ${kindTag(m.kind)} <span class="msg">mark ${m.mark}${m.followup_of?" (follow-up)":""}</span>
+  <div class="msg">${m.alert_lines.length?"alerting: "+m.alert_lines.map(a=>`${tier(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}`).join(", "):"nothing alerting"}</div></td>
+  <td data-l="" colspan="2">${m.mph!=null?Math.round(m.mph)+" mph":""}</td><td data-l="">${mapLink(m.lat,m.lon)}</td></tr>`}
+function toggleMark(tbody,cols){tbody.addEventListener("click",async e=>{const tr=e.target.closest("tr.click[data-id]");if(!tr||e.target.tagName==="A")return;
+  const next=tr.nextElementSibling;if(next&&next.classList.contains("detail")){next.remove();return}
+  const m=await get("api/mark?id="+tr.dataset.id);const d=document.createElement("tr");d.className="detail";
+  d.innerHTML=`<td colspan="${cols}">${markDetail(m)}</td>`;tr.after(d)})}
 
 const LOADERS={
-async overview(){
-  const [s,dr,fw,rs,ar,chs,hl]=await Promise.all([get("api/summary"),get("api/drops"),get("api/firmware"),get("api/resets"),get("api/arrivals"),get("api/channels"),get("api/homelog")]),k=s.by_kind||{};
-  const sec=ms=>ms==null?"":(ms/1000).toFixed(1)+" s";
-  const cur=fw.current,b=fw.builder,bd=fw.board;
-  $("#overview").innerHTML=`<div class="stats">
+// ---------------- Home: what needs you, then the totals ----------------
+async home(){
+  const [s,fw,dr,rs,hl,ds,ms,fx,q,aq,fd]=await Promise.all([get("api/summary"),get("api/firmware"),get("api/drops"),get("api/resets"),get("api/homelog"),
+    get("api/drives"),get("api/marks"),get("api/fixed"),get("api/quiet"),get("api/autoquiet"),get("api/finder")]);
+  const k=s.by_kind||{},seen=+(store.get("aw_seen_drive")||0),newest=ds.length?ds[0].drive:0;
+  const newDrives=ds.filter(d=>d.drive>seen),newMarks=ms.filter(m=>m.drive>seen);
+  const needs=[];const add=(ic,cls,html,go,label)=>needs.push(`<div class="need"><span class="ic ${cls}">${ic}</span><span class="tx">${html}</span>${go?`<a class="go" href="#${go}">${label||"open"} →</a>`:""}</div>`);
+  // drives and marks since you last looked
+  if(!seen)add("●","","Welcome: everything below is new to this browser.","drives","drives");
+  else if(newDrives.length)add("●","",`<b>${newDrives.length} new drive${newDrives.length>1?"s":""}</b> since you last looked (${newDrives.slice(0,6).map(d=>d.drive).join(", ")}${newDrives.length>6?" …":""}).`,"drives","drives");
+  if(newMarks.length){const c=x=>newMarks.filter(m=>m.kind===x).length;
+    add("✎","",`<b>${newMarks.length} new mark${newMarks.length>1?"s":""}</b>: ${["hit","miss","false","none"].filter(x=>c(x)).map(x=>`${c(x)} ${kindTag(x)}`).join(" ")}. Fix a mis-tap or add a note in Marks.`,"marks","marks")}
+  // routers
+  const quiet=new Set(q.map(e=>e.mac)),auto=new Set(aq.auto.map(e=>e.mac)),kept=new Set(aq.keep);
+  const ready=fx.filter(e=>e.stationary&&!quiet.has(e.mac)&&!auto.has(e.mac)&&!kept.has(e.mac)&&!e.at_police&&e.near_police_m==null&&!q.some(x=>sib(x.mac,e.mac)));
+  if(ready.length)add("◎","warn",`<b>${ready.length} stationary router${ready.length>1?"s":""}</b> you could quiet: ${ready.slice(0,4).map(e=>esc(e.ssid||e.label||e.mac)).join(", ")}${ready.length>4?" …":""}.`,"fixed","routers");
+  if(aq.auto.length)add("◎","",`${aq.auto.length} router${aq.auto.length>1?"s":""} quieting themselves (stationary MAYBE): ${aq.auto.slice(0,4).map(e=>esc(e.ssid||e.label||e.mac)).join(", ")}${aq.auto.length>4?" …":""}.`,"fixed","review");
+  // signature candidates
+  // worth a look: at police sightings in 2+ places on 3+ drives, never anywhere else, not alerting yet
+  // (fingerprints and maker data are discovery only: nothing can alert on them yet)
+  const cand=fd.candidates.filter(c=>!c.caught&&!c.early&&c.places>1&&c.base_hits===0&&!/fingerprint|maker data/i.test(c.type));
+  if(cand.length)add("★","warn",`<b>${cand.length} possible new signature${cand.length>1?"s":""}</b> (heard at police sightings in 2+ places on 3+ drives and never anywhere else, not alerting yet): ${cand.slice(0,3).map(c=>`${esc(c.type.toLowerCase())} <b>${esc(c.value)}</b>`).join(", ")}${cand.length>3?" …":""}.`,"finder","signature finder");
+  // board health: only when something is wrong
+  const probs=boardProblems(fw,dr,rs,hl);
+  if(probs.length)probs.forEach(p=>add(p.bad?"!":"•",p.bad?"bad":"warn",p.html,"board","board"));
+  else add("✓","ok",`Board: all good (${fwCurrent(fw)?"firmware current, ":""}no crashes, power dips or lost frames lately).`,"board","board");
+  const sd=s.samples||0;
+  $("#home").innerHTML=`<div class="card"><b>Needs you</b>${needs.join("")}
+   ${newDrives.length||newMarks.length||!seen?`<p class="msg" style="margin:8px 0 0"><button class="b" id="seenall">mark everything as seen</button></p>`:""}</div>
+   <div class="stats">
    <div class="stat"><b>${s.drives}</b><span>drives</span></div>
    <div class="stat"><b>${s.marks}</b><span>marks</span></div>
    <div class="stat"><b style="color:var(--hit)">${k.hit||0}</b><span>confirmed</span></div>
    <div class="stat"><b style="color:var(--miss)">${k.miss||0}</b><span>missed</span></div>
    <div class="stat"><b style="color:var(--false)">${k.false||0}</b><span>false alarms</span></div>
-   <div class="stat"><b>${s.alerts}</b><span>journal alerts</span></div>
-   <div class="stat"><b>${s.samples||0}</b><span>background samples</span></div></div>
-   <div class="card" style="margin-top:12px"><p class="msg">Everything here is built from the uploads the board sends on arrival
-   (${s.files} files so far${s.vendors_loaded?"":"; vendor names are still downloading"}).
-   <b>Police sightings</b> ranks what was heard where you saw police; <b>Fixed routers</b> lists things that alert in the same spot
-   every time; <b>Export for Claude</b> makes one file to drop into a chat. Raw uploads: <a href="files">files</a>.</p></div>
+   <div class="stat"><b>${s.alerts}</b><span>alerts</span></div>
+   <div class="stat"><b>${sd}</b><span>background samples</span></div></div>
+   <div class="card">${help(`Everything here is built from the uploads the board sends on arrival
+   (${s.files} files so far${s.vendors_loaded?"":"; vendor names are still downloading"}). <b>Drives</b> shows each drive on a map with what alerted, in order;
+   <b>Marks</b> are your button presses; <b>Analysis</b> compares what was heard where you saw police with everywhere else; <b>Routers</b> lists things that alert in
+   the same spot every time; <b>Board</b> is the device's own health; <b>Export</b> makes one file to drop into a chat. Raw uploads: <a href="files">files</a>.`)}
+   <span class="msg">Newest drive: ${newest?`<a href="#drives/${newest}">drive ${newest}</a>, ${when(ds[0].first)}`:"none yet"}.</span></div>`;
+  const b=$("#seenall");if(b)b.onclick=()=>{store.set("aw_seen_drive",String(newest));delete loaded.home;show("home")};
+},
+// ---------------- Board: firmware, syncs, crashes, capture health ----------------
+async board(){
+  const [fw,dr,rs,ar,chs,hl]=await Promise.all([get("api/firmware"),get("api/drops"),get("api/resets"),get("api/arrivals"),get("api/channels"),get("api/homelog")]);
+  const sec=ms=>ms==null?"":(ms/1000).toFixed(1)+" s";
+  const cur=fw.current,b=fw.builder,bd=fw.board;const probs=boardProblems(fw,dr,rs,hl);
+  $("#board").innerHTML=`<div class="card"><b>Summary</b>${probs.length?probs.map(p=>`<div class="need"><span class="ic ${p.bad?"bad":"warn"}">${p.bad?"!":"•"}</span><span class="tx">${p.html}</span></div>`).join("")
+     :`<div class="need"><span class="ic ok">✓</span><span class="tx">All good: ${fwCurrent(fw)?"firmware current, ":""}no crashes, power dips or lost frames lately.</span></div>`}</div>
    <div class="card"><b>Firmware</b><p class="msg">${cur
      ?`Newest build: <b>${esc(cur.build)}</b>${cur.message?" &ndash; "+esc(cur.message):""} (built ${esc(cur.built_at?when(cur.built_at):"?")}, ${(cur.size/1024|0)} KB, <a href="firmware/current.bin">download</a>).`
      :"No build yet: add the airwatch-builder service (README: Automatic firmware updates)."}
      ${bd&&bd.bad?`<br><span class="t-HIGH">The board went back to its previous firmware: build ${esc(bd.bad)} crashed after installing, and it won't install that one again.</span><br>`:""}
      ${bd?` The board last checked in ${esc(when(bd.at))} running <b class="${cur&&bd.have===cur.build?"":"t-LOW"}">${esc(bd.have||"?")}</b>${cur&&bd.have===cur.build?" (current)":cur?" (updates on its next arrival)":""}.`:""}
      ${b?` Builder: ${esc(b.result)} at ${esc(when(b.at))}${b.error?`<br><span class="t-HIGH">${esc(b.error)}</span>`:""}.`:""}</p></div>
-   <div class="card"><b>Arrivals home</b><p class="msg">How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
+   <div class="card"><b>Arrivals home</b>${help(`How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
    to join (it waits 3 s, longer while a POLICE alert is on or you're still moving). <b>Joined</b> = joining took (direct = straight to the strongest
    access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download. <b>Where</b> = where the GPS put the board when it started joining:
-   inside the home area, "near" (250&ndash;500 ft from the home spot) or no fix yet, and how far from the home spot.</p>
+   inside the home area, "near" (250&ndash;500 ft from the home spot) or no fix yet, and how far from the home spot.`)}
    ${ar.length?`<div class="scroll"><table><thead><tr><th>When</th><th>Drive</th><th>Waited</th><th>Joined</th><th>Signal</th><th>Upload</th><th>Update</th><th>Where</th></tr></thead><tbody>
    ${ar.map(a=>`<tr><td class="msg">${esc(a.at)}</td><td>${a.drive??""}</td><td>${sec(a.wait_ms)}</td>
     <td>${sec(a.join_ms)} <span class="msg">${a.fast?"direct":"scan"}${a.assoc_ms?` · connect ${sec(a.assoc_ms)} + address ${sec(a.join_ms-a.assoc_ms)}`:""}</span></td><td>${a.rssi??""} dBm <span class="msg">ch ${a.ch??""}</span></td>
@@ -137,55 +270,70 @@ async overview(){
     <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td>
     <td>${esc(a.area==="nofix"?"no GPS fix":a.area||"")} <span class="msg">${a.home_m!=null?dist(a.home_m):""}</span></td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">None yet. (Reported from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Home Wi-Fi log</b><p class="msg">What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
+   <div class="card"><b>Home Wi-Fi log</b>${help(`What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
    and sent on the next arrival: when it started <b>joining</b> and why, why it was <b>not joining</b> while your Wi-Fi was in view, when it <b>left</b>
-   and why. <b>home</b> = how far from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.</p>
+   and why. <b>home</b> = how far from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.`)}
    ${hl.length?`<div class="scroll"><table><tbody>${hl.slice(0,40).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/not joining/.test(r.line)?"t-LOW":/browned|crashed|locked/.test(r.line)?"t-HIGH":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">Nothing yet. (Sent on arrival from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Crashes and power dips</b><p class="msg">Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
-   problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.</p>
+   <div class="card"><b>Crashes and power dips</b>${help(`Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
+   problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.`)}
    ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table>`
    :'<p class="msg">None reported. (Sent on arrival from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Capture health</b><p class="msg">Per drive, from power-on. <b>Target</b> drops are frames from matching devices
+   <div class="card"><b>Capture health</b>${help(`Per drive, from power-on. <b>Target</b> drops are frames from matching devices
    that were lost (they can delay or miss an alert); <b>background</b> drops only thin out marks and samples; "phone adverts held back" = phone / earbud / tag adverts that waited while the queue was busy (everything else went first). <b>Cut off</b> = frames too long to
    read whole (anything past the limit can't match). <b>Fullest queue</b> = how close the board's busiest buffer came to overflowing
    (<span class="t-HIGH">red</span> = it was full). <b>Pushed out</b> = tracked devices dropped because too many were in range. <b>Bluetooth</b> = whether it was scanning at all
    (<span class="t-HIGH">OFF</span> = it failed to start: tell Claude), "+coded" when long range is switched on; then how many BLE 5 extended and long-range adverts it heard.
-   If red shows up regularly, tell Claude: buffer sizes can be raised.</p>
+   If red shows up regularly, tell Claude: buffer sizes can be raised.`)}
    ${dr.length?`<div class="scroll"><table><thead><tr><th>Drive</th><th>Target Wi-Fi</th><th>Target Bluetooth</th><th>Background</th><th>Cut off</th><th>Fullest queue</th><th>Pushed out</th><th>Bluetooth</th><th>BLE 5 ext / long range</th></tr></thead><tbody>
    ${dr.map(d=>`<tr><td>${d.drive}</td><td class="${d.drops?"t-HIGH":""}">${d.drops}</td><td class="${d.ble_drops?"t-HIGH":""}">${d.ble_drops}</td><td>${d.obs_dropped}${d.phone_shed?` <span class="msg">(+${d.phone_shed} phone adverts held back)</span>`:""}</td>
     <td>${d.ie_over||""}</td><td class="${d.queue_full?"t-HIGH":""}">${esc(d.queue_peak||"")}</td><td class="${d.evicted?"t-LOW":""}">${d.evicted||""}</td>
     <td class="${d.ble==="off"?"t-HIGH":""}">${d.ble==="off"?"OFF":esc(d.ble||"")}</td><td>${d.ble?`${d.ble_ext} / ${d.ble_coded}`:""}</td></tr>`).join("")}</tbody></table></div>`
-   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}
-   <p class="msg" style="margin-top:12px"><b>Wi-Fi channels heard</b>: networks by the channel they say they're on, and how many were only caught while the board
-   listened on a neighbouring channel ("off-centre"). The board stops on 1, 3, 6, 9 and 11; many devices on 2, 4, 5, 7, 8 or 10 with few caught would say the plan misses them.</p>
-   ${chs.length?`<table><thead><tr><th>Channel</th>${chs.map(c=>`<th>${c.channel}</th>`).join("")}</tr></thead><tbody>
+   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}</div>
+   <div class="card"><b>Wi-Fi channels heard</b>${help(`Networks by the channel they say they're on, and how many were only caught while the board
+   listened on a neighbouring channel ("off-centre"). The board stops on 1, 3, 6, 9 and 11; many devices on 2, 4, 5, 7, 8 or 10 with few caught would say the plan misses them.`)}
+   ${chs.length?`<div class="scroll"><table><tbody><tr><td class="msg">channel</td>${chs.map(c=>`<td><b>${c.channel}</b></td>`).join("")}</tr>
     <tr><td class="msg">devices</td>${chs.map(c=>`<td>${c.devices}</td>`).join("")}</tr>
-    <tr><td class="msg">off-centre</td>${chs.map(c=>`<td>${c.off_centre}</td>`).join("")}</tr></tbody></table>`
+    <tr><td class="msg">off-centre</td>${chs.map(c=>`<td>${c.off_centre}</td>`).join("")}</tr></tbody></table></div>`
    :'<p class="msg">Nothing yet (recorded from this firmware version on).</p>'}</div>`;
 },
+// ---------------- Drives: map of everything ----------------
+async allmap(){
+  const d=await get("api/map");
+  if(window._map){window._map.remove();window._map=null}   // refresh: start a fresh map
+  const map=window._map=L.map("map");
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
+  const pts=[];
+  const ml=L.layerGroup(d.marks.map(m=>{pts.push([m.lat,m.lon]);return L.circleMarker([m.lat,m.lon],{radius:8,color:"#000",weight:1,fillColor:KCOL[m.kind],fillOpacity:.95})
+    .bindPopup(`<b>Drive ${m.drive} · mark ${m.mark}</b><br>${KIND[m.kind]}<br>${when(m.time)}${m.lead?"<br>"+esc(m.lead):""}<br><a href="#drives/${m.drive}">open drive ${m.drive}</a>`)})).addTo(map);
+  const al=L.layerGroup(d.alerts.flatMap(a=>{pts.push([a.lat,a.lon]);const out=[L.circleMarker([a.lat,a.lon],{radius:5,color:TCOL[a.tier]||"#999",weight:2,fillOpacity:.3})
+    .bindPopup(`${tier(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}<br>${esc(a.mac)} · best ${a.best}<br>drive ${a.drive}, ${when(a.time)}<br><a href="#drives/${a.drive}">open drive ${a.drive}</a>`)];
+    // where it was first heard -> strongest -> last heard
+    if(a.from_lat!=null&&a.to_lat!=null)out.push(L.polyline([[a.from_lat,a.from_lon],[a.lat,a.lon],[a.to_lat,a.to_lon]],{color:TCOL[a.tier]||"#999",weight:2,opacity:.7,dashArray:"4 4"}));
+    return out})).addTo(map);
+  const fl=L.layerGroup(d.fixed.map(f=>L.circle([f.lat,f.lon],{radius:Math.max(40,f.spread_m),color:"#a371f7",weight:2,fillOpacity:.1})
+    .bindPopup(`Fixed: ${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<br>${esc(f.mac)}<br>drives ${f.drives.join(", ")}`))).addTo(map);
+  L.control.layers(null,{"Marks":ml,"Alerts (peak signal)":al,"Fixed routers":fl}).addTo(map);
+  if(pts.length)map.fitBounds(pts,{padding:[30,30],maxZoom:15});else map.setView([39.8,-98.5],4);
+  $("#legend").innerHTML=legend();
+},
+// ---------------- Marks ----------------
 async marks(){
   const ms=await get("api/marks");
-  const el=$("#marks");
-  el.innerHTML=`<input type="search" id="mq" placeholder="Filter (drive, MAC, name, kind…)"><p class="msg">${ms.length} marks, newest first. Click one to see everything heard.</p>
+  $("#marks").innerHTML=`<input type="search" class="tabq" id="mq"><p class="msg">${ms.length} marks, newest first. Tap one to see everything heard, fix a mis-tap or add a note.</p>
   <div class="scroll"><table><thead><tr><th>Mark</th><th>When</th><th>Kind</th><th>Alerting</th><th>Speed</th><th></th></tr></thead><tbody id="mt"></tbody></table></div>`;
-  const draw=()=>{const q=$("#mq").value.toLowerCase();$("#mt").innerHTML=ms.filter(m=>!q||JSON.stringify(m).toLowerCase().includes(q)).map(m=>
-   `<tr class="click" data-id="${m.id}"><td>Drive ${m.drive} · ${m.mark}${m.followup_of?" (follow-up)":""}</td><td>${when(m.time)}</td><td>${kindTag(m.kind)}</td>
-    <td>${m.alert_lines.length?m.alert_lines.map(a=>`${tier(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}`).join("<br>"):'<span class="msg">nothing</span>'}</td>
-    <td>${m.mph!=null?Math.round(m.mph)+" mph":""}</td><td>${mapLink(m.lat,m.lon)}</td></tr>`).join("")};
-  $("#mq").oninput=draw;draw();
-  $("#mt").onclick=async e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;
-    const next=tr.nextElementSibling;if(next&&next.classList.contains("detail")){next.remove();return}
-    const m=await get("api/mark?id="+tr.dataset.id);const d=document.createElement("tr");d.className="detail";
-    d.innerHTML=`<td colspan="6">${markDetail(m)}</td>`;tr.after(d)};
+  const idx=ms.map(m=>[m,JSON.stringify(m).toLowerCase()]);
+  const draw=()=>{const q=$("#mq").value.toLowerCase();$("#mt").innerHTML=idx.filter(([m,t])=>!q||t.includes(q)).map(([m])=>markRow(m)).join("")};
+  $("#mq").oninput=draw;draw();toggleMark($("#mt"),6);
 },
+// ---------------- Analysis ----------------
 async score(){
   const r=await get("api/scorecard");
   const pct=v=>v==null?'<span class="msg">—</span>':`<b style="color:${v>=50?"var(--hit)":"var(--false)"}">${v}%</b>`;
-  $("#score").innerHTML=`<p class="msg">Every signature that has alerted, and how its alerts lined up with your marks. <b>Confirmed</b> = it was alerting at a mark
+  $("#score").innerHTML=`${help(`Every signature that has alerted, and how its alerts lined up with your marks. <b>Confirmed</b> = it was alerting at a mark
    where you saw police; <b>false alarm</b> = alerting at a mark where you said nothing was there. <b>Moved</b> is how far you usually drove while hearing it
-   (a roadside router: a few hundred m). Silenced Fire/EMS and quiet routers never count as false alarms. <b>Cluster</b> = alerts heard together with other police-type gear. A "?" signature that collects false alarms
-   and no confirmations after a few weeks is a candidate to delete; one with confirmations, a candidate to promote. Click a column to sort.</p>
+   (a roadside router: a few hundred feet). Silenced Fire/EMS and quiet routers never count as false alarms. <b>Cluster</b> = alerts heard together with other police-type gear. A "?" signature that collects false alarms
+   and no confirmations after a few weeks is a candidate to delete; one with confirmations, a candidate to promote. Click a column to sort.`)}
    <div class="scroll"><table><thead><tr><th class="s">Signature</th><th class="s">Alerts</th><th class="s">Drives</th><th class="s">Devices</th>
    <th class="s">Confirmed</th><th class="s">False alarms</th><th class="s">Hit rate</th><th class="s">Cluster</th><th class="s">Moved (median)</th></tr></thead><tbody>
    ${r.map(s=>`<tr><td>${s.tiers.map(t=>tier(t)).join(" ")} ${esc(s.label)}</td><td>${s.alerts}</td><td>${s.drives}</td><td>${s.devices}</td>
@@ -195,37 +343,37 @@ async score(){
 },
 async police(){
   const p=await get("api/police");
-  $("#police").innerHTML=`<p class="msg">Every mark where you saw police. Under each, what was heard there ranked by how interesting it is:
+  $("#police").innerHTML=`${help(`Every mark where you saw police. Under each, what was heard there ranked by how interesting it is:
    heard rarely anywhere else, strong (close), heard for a while as you drove (more likely in the vehicle than a house you passed),
    a police-type vendor (<span class="hint">green</span>), and not home internet gear.
-   This is the comparison to use when the board missed a cruiser.</p>`+(p.sightings.length?p.sightings.map(s=>`<div class="card">
+   This is the comparison to use when the board missed a cruiser.`)}`+(p.sightings.length?p.sightings.map(s=>`<div class="card fcard">
    <b>Drive ${s.drive} · mark ${s.mark}</b> ${kindTag(s.kind)} <span class="msg">${when(s.time)} · ${s.mph!=null?Math.round(s.mph)+" mph":""}
-   ${s.lead?" · alerting on "+esc(s.lead):""}</span> ${mapLink(s.lat,s.lon)}
+   ${s.lead?" · alerting on "+esc(s.lead):""}</span> ${mapLink(s.lat,s.lon)} · <a href="#drives/${s.drive}">drive ${s.drive}</a>
    <div class="scroll"><table><thead><tr><th>Score</th><th>Transmitter</th><th>Vendor</th><th>Name</th><th>Signal</th><th title="Seconds it was heard in the 30 s before the mark">Heard</th><th>Other marks</th></tr></thead><tbody>
-   ${s.candidates.map(c=>`<tr><td>${c.score}</td><td class="mono">${esc(c.kind)} ${esc(c.mac)}${c.alerted?` <span class="t-LOW">alerted</span>`:""}</td>
-     <td class="${c.hint?"hint":""}">${esc(c.vendor)}</td><td>${esc(c.ssid||c.name||"")}</td><td>${c.rssi??""}</td><td>${c.secs!=null?c.secs+" s":""}</td>
+   ${s.candidates.map(c=>`<tr><td>${c.score}</td><td><span class="mac">${esc(c.kind)} ${esc(c.mac)}</span>${c.alerted?` <span class="t-LOW">alerted</span>`:""}</td>
+     <td class="${c.hint?"hint":""}">${vend(c.vendor)}</td><td>${esc(c.ssid||c.name||"")}</td><td>${c.rssi??""}</td><td>${c.secs!=null?c.secs+" s":""}</td>
      <td>${c.other_marks}${c.nothing_marks?` (${c.nothing_marks} "nothing")`:""}</td></tr>`).join("")}</tbody></table></div></div>`).join(""):'<p class="msg">No police marks yet.</p>');
 },
 async finder(){
   const f=await get("api/finder");
   const types=[...new Set(f.candidates.map(c=>c.type))].sort();
-  $("#finder").innerHTML=`<p class="msg">Every detail the board logged about each device (network names, names it searched for, vendor, codes in its
+  $("#finder").innerHTML=`${help(`Every detail the board logged about each device (network names, names it searched for, vendor, codes in its
    beacons, WPS model, Bluetooth company / services / name), counted where you saw police
    (${f.police_snapshots} sightings) versus everywhere else (${f.baseline_snapshots} other marks and background samples).
    Top of the list = heard at police sightings in several places and rarely otherwise: a candidate signature.
    "Already caught" = it already makes the board alert (silenced Fire/EMS and quiet routers don't count). "Too early" = seen at police marks on fewer than
-   3 different drives: wait for more before trusting it. Wi-Fi fingerprints and Bluetooth maker data are recorded for discovery only; nothing alerts on them yet. Copy the suggested line and send it to Claude (or edit the firmware) to add it, at MAYBE first.</p>
-   <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input type="search" id="fq" placeholder="Filter…" style="max-width:300px">
+   3 different drives: wait for more before trusting it. Wi-Fi fingerprints and Bluetooth maker data are recorded for discovery only; nothing alerts on them yet. Copy the suggested line and send it to Claude (or edit the firmware) to add it, at MAYBE first.`)}
+   <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><input type="search" class="tabq" id="fq">
    <select id="ft" style="max-width:220px"><option value="">All kinds</option>${types.map(t=>`<option>${esc(t)}</option>`).join("")}</select>
-   <label class="msg"><input type="checkbox" id="fn"> hide already caught</label><label class="msg"><input type="checkbox" id="fm"> only 2+ places</label></div>
+   <label class="msg" style="margin:0"><input type="checkbox" id="fn"> hide already caught</label><label class="msg" style="margin:0"><input type="checkbox" id="fm"> only 2+ places</label></div>
    <div class="scroll"><table><thead><tr><th class="s">Score</th><th class="s">Kind</th><th class="s">Value</th><th class="s">Police places</th><th class="s">Police drives</th>
    <th class="s">Elsewhere</th><th class="s">Lift</th><th class="s">Devices</th><th>Suggested signature</th></tr></thead><tbody id="fb"></tbody></table></div>`;
   const draw=()=>{const q=$("#fq").value.toLowerCase(),t=$("#ft").value,hc=$("#fn").checked,mp=$("#fm").checked;
    const rows=f.candidates.filter(c=>(!t||c.type===t)&&(!hc||!c.caught)&&(!mp||c.places>1)&&(!q||JSON.stringify(c).toLowerCase().includes(q)));
    $("#fb").innerHTML=rows.map(c=>`<tr><td>${c.score}</td><td>${esc(c.type)}</td><td><b>${esc(c.value)}</b>${c.label?`<div class="msg">${esc(c.label)}</div>`:""}
-    ${c.caught?'<div class="t-LOW">already caught</div>':""}${c.early?'<div class="msg" title="Seen on fewer than 3 different drives: could still be coincidence">too early (fewer than 3 drives)</div>':""}<div class="msg mono">${c.examples.map(x=>`${esc(x.mac)} ${x.rssi??""} (D${x.drive}·${x.mark})`).join("<br>")}</div></td>
+    ${c.caught?'<div class="t-LOW">already caught</div>':""}${c.early?'<div class="msg" title="Seen on fewer than 3 different drives: could still be coincidence">too early (fewer than 3 drives)</div>':""}<div class="mac">${c.examples.map(x=>`${esc(x.mac)} ${x.rssi??""} (D${x.drive}·${x.mark})`).join("<br>")}</div></td>
     <td>${c.places}</td><td data-v="${c.drives.length}">${c.drives.join(", ")}</td><td data-v="${c.base_hits}">${c.base_hits} of ${f.baseline_snapshots}</td><td>${c.lift}</td><td>${c.devices}</td>
-    <td><code>${esc(c.suggest)}</code> <button class="b" data-copy="${esc(c.suggest)}" style="padding:2px 8px;font-size:12px;cursor:pointer">copy</button></td></tr>`).join("")
+    <td><code>${esc(c.suggest)}</code> <button class="b" data-copy="${esc(c.suggest)}">copy</button></td></tr>`).join("")
     ||'<tr><td colspan="9" class="msg">Nothing yet: needs marks where you saw police.</td></tr>'};
   ["fq","ft","fn","fm"].forEach(id=>$("#"+id).oninput=draw);draw();
   $("#fb").onclick=e=>{const b=e.target.closest("[data-copy]");if(!b)return;navigator.clipboard?.writeText(b.dataset.copy).then(()=>{b.textContent="copied";setTimeout(()=>b.textContent="copy",1200)})};
@@ -234,117 +382,87 @@ async journal(){
   const j=await get("api/journal");
   $("#journal").innerHTML=`<div class="card"><b>Most frequent</b><p class="msg">Alerted on more than one drive.</p><div class="scroll"><table>
    <thead><tr><th>Device</th><th>Vendor</th><th>Alerts</th><th>Drives</th><th>Best</th><th>Last</th></tr></thead><tbody>
-   ${j.frequent.map(f=>`<tr><td>${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<div class="mono msg">${esc(f.mac)}</div></td><td>${esc(f.vendor)}</td>
+   ${j.frequent.map(f=>`<tr><td>${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<div class="mac">${esc(f.mac)}</div></td><td>${vend(f.vendor)}</td>
    <td>${f.alerts}</td><td>${f.drives}</td><td>${f.best??""}</td><td>${when(f.last)}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Nothing yet.</td></tr>'}</tbody></table></div></div>
-   <input type="search" id="jq" placeholder="Filter (name, MAC, tier…)"><p class="msg">Click a column to sort, or a row to see its signal over time.</p><div class="scroll"><table><thead><tr>
-   <th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th class="s" title="How far you drove while hearing it: a roadside router is a few hundred feet">Moved</th><th></th></tr></thead><tbody id="jt"></tbody></table></div>`;
+   <input type="search" class="tabq" id="jq"><p class="msg">Every alert, newest first. Click a column to sort, or a row to see its signal over time.</p><div class="scroll"><table><thead><tr>${JHEAD}</tr></thead><tbody id="jt"></tbody></table></div>`;
   const idx=j.alerts.map((a,i)=>[a,i,JSON.stringify(a).toLowerCase()]);   // index + search text, once
-  const draw=()=>{const q=$("#jq").value.toLowerCase();$("#jt").innerHTML=idx.filter(([a,i,t])=>!q||t.includes(q)).map(([a,i])=>
-   `<tr class="click" data-i="${i}"><td data-v="${esc(a.time||"")}">${when(a.time)}<div class="msg">drive ${a.drive}</div></td><td data-v="${esc(a.end||"")}">${clock(a.end)}</td>
-    <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}
-    <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" style="background:var(--low)" title="Heard together with other police-type gear">cluster</span>':""}</td>
-    <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?dist(a.moved):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
-  $("#jt").onclick=e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
-    if(nx&&nx.classList.contains("detail")){nx.remove();return}const a=j.alerts[+tr.dataset.i];const d=document.createElement("tr");d.className="detail";
-    d.innerHTML=`<td colspan="9">${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
-     a long flat line = something moving with you; a short sharp spike = something passing the other way.</p>`:'<p class="msg">No signal timeline (logged before the board recorded them).</p>'}
-     ${a.from_lat!=null?`<p class="msg">First heard ${mapLink(a.from_lat,a.from_lon)}, strongest ${mapLink(a.lat,a.lon)}, last heard ${mapLink(a.to_lat,a.to_lon)}.</p>`:""}</td>`;tr.after(d)};
-  $("#jq").oninput=draw;draw();
+  const draw=()=>{const q=$("#jq").value.toLowerCase();$("#jt").innerHTML=idx.filter(([a,i,t])=>!q||t.includes(q)).map(([a,i])=>journalRow(a,i)).join("")};
+  toggleAlert($("#jt"),j.alerts);$("#jq").oninput=draw;draw();
 },
 async repeat(){
   const r=await get("api/repeat");
   const said={hit:'<span class="tag k-hit">confirmed</span>',false:'<span class="tag k-false">false alarm</span>',none:'<span class="tag k-none">no mark</span>'};
-  $("#repeat").innerHTML=`<div class="card"><b>Alerted on more than one drive</b><p class="msg">Devices that beeped on two or more different drives
+  $("#repeat").innerHTML=`<div class="card"><b>Alerted on more than one drive</b>${help(`Devices that beeped on two or more different drives
    (several taps on one drive count once), and what you said on each drive: <b>confirmed</b> = you marked police while it was alerting,
    <b>false alarm</b> = you marked nothing there, <b>no mark</b> = it beeped and you didn't tap. Most confirmed drives first. Silenced Fire/EMS/school
-   devices and quiet routers never beep, so they aren't here. Click a column to sort.</p><div class="scroll"><table>
+   devices and quiet routers never beep, so they aren't here. Click a column to sort.`)}<div class="scroll"><table>
    <thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Drives</th><th class="s">Confirmed</th><th class="s">False alarms</th><th>Each drive</th></tr></thead><tbody>
-   ${r.alerting.map(e=>`<tr><td>${e.tiers.map(t=>tier(t)).join(" ")} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
-    <td>${e.n_drives}</td><td class="${e.confirmed?"t-HIT":""}">${e.confirmed}</td><td>${e.false}</td>
-    <td>${e.drives.slice(-15).map(d=>`D${d.drive} ${said[d.said]}`).join(" ")}${e.drives.length>15?` <span class="msg">(+${e.drives.length-15} earlier)</span>`:""}</td></tr>`).join("")
+   ${r.alerting.map(e=>`<tr><td>${e.tiers.map(t=>tier(t)).join(" ")} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mac">${esc(e.mac)}</div></td><td>${vend(e.vendor)}</td>
+    <td>${e.n_drives}</td><td class="${e.confirmed?"t-OK":""}">${e.confirmed}</td><td>${e.false}</td>
+    <td>${e.drives.slice(-15).map(d=>`<a href="#drives/${d.drive}">D${d.drive}</a> ${said[d.said]}`).join(" ")}${e.drives.length>15?` <span class="msg">(+${e.drives.length-15} earlier)</span>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="6" class="msg">Nothing has beeped on two different drives yet.</td></tr>'}</tbody></table></div></div>
-   <div class="card"><b>Heard at police sightings in different places</b><p class="msg">Any transmitter, alerting or not, heard where you saw police in two or more places at least a third of a mile apart, on two or more drives
-   (${r.police_drive_count} drives with police so far). Ones also heard on other drives are usually just along your route.</p><div class="scroll"><table>
+   <div class="card"><b>Heard at police sightings in different places</b>${help(`Any transmitter, alerting or not, heard where you saw police in two or more places at least a third of a mile apart, on two or more drives
+   (${r.police_drive_count} drives with police so far). Ones also heard on other drives are usually just along your route.`)}<div class="scroll"><table>
    <thead><tr><th>Transmitter</th><th>Vendor</th><th>Places</th><th>Police drives</th><th>Other drives</th><th>Best</th></tr></thead><tbody>
-   ${r.sightings.map(e=>`<tr><td class="mono">${esc(e.mac)}<div>${esc(e.ssid||"")}</div></td><td>${esc(e.vendor)}</td><td>${e.places}</td>
+   ${r.sightings.map(e=>`<tr><td><span class="mac">${esc(e.mac)}</span><div>${esc(e.ssid||"")}</div></td><td>${vend(e.vendor)}</td><td>${e.places}</td>
     <td>${e.police_drives.join(", ")}</td><td>${e.other_drives.join(", ")||"none"}</td><td>${e.best}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Needs police sightings in at least two places, on two drives.</td></tr>'}</tbody></table></div></div>`;
 },
+// ---------------- Routers ----------------
 async fixed(){
   const [f,q,mv,aq]=await Promise.all([get("api/fixed"),get("api/quiet"),get("api/moves"),get("api/autoquiet")]),quiet=new Set(q.map(e=>e.mac));
   const auto=new Map(aq.auto.map(e=>[e.mac,e])),kept=new Set(aq.keep);
   // quiet through another radio of the same router, listed near this spot (what the board does)
   const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
-  const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
-  $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 1,000 ft) on different drives: most likely a router on a building,
+  $("#fixed").innerHTML=`<div class="card"><b>Alerting in the same spot</b>${help(`Things that alerted and were heard at the same spot (within 1,000 ft) on different drives: most likely a router on a building,
    not a vehicle. It needs the same spot on <b>3 drives</b> to count as stationary (2 = "watching"), and nothing within a third of a mile of a place you
-   marked police can be quieted (officers park in the same places). Nothing is silenced automatically. <b>Quiet</b> silences one only within 1,000 ft of this spot, and only with a GPS fix,
+   marked police can be quieted (officers park in the same places). <b>Quiet</b> silences one only within 1,000 ft of this spot, and only with a GPS fix,
    so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The board fetches the list the next time it arrives home
-   (no rebuild).</p><div class="scroll"><table>
-   <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th></th></tr></thead><tbody id="fxb">
-   ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
-    <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${dist(e.spread_m)}</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
-    <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
-      :auto.has(e.mac)?`<span class="t-QUIET" title="Quiets itself: see Automatic quiet below">auto-quiet</span> <button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button>`
-      :kept.has(e.mac)?`<span class="msg">kept alerting</span> <button class="b" data-unkeep="${esc(e.mac)}" ${qb}>allow auto-quiet</button>`
+   (no rebuild).`)}<div class="scroll"><table>
+   <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th>Status</th><th></th><th>Quiet</th></tr></thead><tbody id="fxb">
+   ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mac">${esc(e.mac)}</div></td><td>${vend(e.vendor)}</td>
+    <td>${e.drives.length} <span class="msg">(${e.drives.join(", ")})</span></td><td>${dist(e.spread_m)}</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}">unquiet</button>`
+      :auto.has(e.mac)?`<span class="t-QUIET" title="Quiets itself: see Automatic quiet below">auto-quiet</span> <button class="b" data-keep="${esc(e.mac)}">keep alerting</button>`
+      :kept.has(e.mac)?`<span class="msg">kept alerting</span> <button class="b" data-unkeep="${esc(e.mac)}">allow auto-quiet</button>`
       :viaSib(e)?`<span class="t-QUIET" title="Another radio of the same router is on the quiet list">quiet (via ${esc(viaSib(e).mac)})</span>`
       :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
       :e.near_police_m!=null?`<span class="t-HIGH" title="Within ${dist(e.near_police_m)} of a place you marked police: officers park in the same spots">near a police spot: can't quiet</span>`
       :e.watching?`<span class="msg" title="Needs the same spot on 3 different drives before it counts as stationary">watching (${e.drives.length} of 3 drives)</span>`
-      :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
-    ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
-   <div class="card" style="margin-top:12px"><b>Moves around</b> <label class="msg"><input type="checkbox" id="mvall"> show all (not just police-type / alerted)</label>
-   <p class="msg">The opposite of the list above: devices heard at 3 or more places at least a third of a mile apart, so a vehicle, not a building.
-   <b>With you</b> = on one drive it was heard over two-thirds of a mile or more of your route, i.e. it travelled the same way you did for a while.
-   Police-type vendors and anything that alerted come first. Phones with changing addresses are left out. Review only: nothing changes on the board.</p>
-   <div class="scroll"><table><thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Places</th><th class="s">Drives</th><th class="s">With you</th><th class="s">Last heard</th><th></th></tr></thead>
-   <tbody id="mvb"></tbody></table></div></div>
-   <div class="card" style="margin-top:12px"><b>Automatic quiet</b> <span class="msg">(${aq.enabled?`${aq.auto.length} now`:"switched off on the server (AIRWATCH_AUTO_QUIET=0)"})</span>
-   <p class="msg">MAYBE routers that quiet themselves, so you don't need the NOTHING button in the dark. All of these must hold: a generic router
+      :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}">quiet</button>`:""}</td></tr>`).join("")
+    ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div></div>
+   <div class="card"><b>Automatic quiet</b> <span class="msg">(${aq.enabled?`${aq.auto.length} now`:"switched off on the server (AIRWATCH_AUTO_QUIET=0)"})</span>
+   ${help(`MAYBE routers that quiet themselves, so you don't need the NOTHING button in the dark. All of these must hold: a generic router
    (Cradlepoint, Sierra AirLink, Peplink - never Axon, Motorola Solutions, docks, ALPR or a police-type name); never POLICE; the same spot (within 1,000 ft) on
    3+ drives on 2+ different days; heard on 80% or more of the drives that passed that spot (a car that only sometimes parks there doesn't qualify); never at
    or within a third of a mile of a place you marked police; never seen moving. Like the Quiet button it is silent only within 1,000 ft of that spot and stays in the logs,
-   and it drops off by itself if any of that changes. <b>keep alerting</b> stops it for one router.</p>
+   and it drops off by itself if any of that changes. <b>keep alerting</b> stops it for one router.`)}
    ${aq.auto.length?`<div class="scroll"><table><thead><tr><th>Device</th><th>Drives</th><th>Days</th><th>Passes heard</th><th>Spread</th><th></th><th></th></tr></thead><tbody>
-   ${aq.auto.map(e=>`<tr><td>${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${e.drives}</td><td>${e.days}</td>
+   ${aq.auto.map(e=>`<tr><td>${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mac">${esc(e.mac)}</div></td><td>${e.drives}</td><td>${e.days}</td>
     <td>${Math.round(e.ratio*100)}% <span class="msg">of ${e.passed}</span></td><td>${dist(e.spread_m)}</td><td>${mapLink(e.lat,e.lon)}</td>
-    <td><button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button></td></tr>`).join("")}</tbody></table></div>`
+    <td><button class="b" data-keep="${esc(e.mac)}">keep alerting</button></td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">Nothing qualifies right now.</p>'}
-   ${aq.keep.length?`<p class="msg">Kept alerting: ${aq.keep.map(m=>`<span class="mono">${esc(m)}</span> <button class="b" data-unkeep="${esc(m)}" ${qb}>allow</button>`).join(" ")}</p>`:""}</div>
-   <div class="card" style="margin-top:12px"><b>Quiet list</b> <span class="msg">(${q.length} of 64; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>
+   ${aq.keep.length?`<p class="msg">Kept alerting: ${aq.keep.map(m=>`<span class="mono">${esc(m)}</span> <button class="b" data-unkeep="${esc(m)}">allow</button>`).join(" ")}</p>`:""}</div>
+   <div class="card"><b>Quiet list</b> <span class="msg">(${q.length} of 64 by hand; entries in secrets.h QUIET_ROUTERS are separate and not shown)</span>
    <table><tbody id="fxq">${q.map(e=>`<tr><td class="mono">${esc(e.mac)}</td><td>${esc(e.note)}</td><td>${mapLink(e.lat,e.lon)}</td>
-    <td><button class="b" data-rm="${esc(e.mac)}" ${qb}>remove</button></td></tr>`).join("")||'<tr><td class="msg">Empty.</td></tr>'}</tbody></table></div>`;
+    <td><button class="b" data-rm="${esc(e.mac)}">remove</button></td></tr>`).join("")||'<tr><td class="msg">Empty.</td></tr>'}</tbody></table></div>
+   <div class="card"><b>Moves around</b> <label class="msg"><input type="checkbox" id="mvall"> show all (not just police-type / alerted)</label>
+   ${help(`The opposite of the lists above: devices heard at 3 or more places at least a third of a mile apart, so a vehicle, not a building.
+   <b>With you</b> = on one drive it was heard over two-thirds of a mile or more of your route, i.e. it travelled the same way you did for a while.
+   Police-type vendors and anything that alerted come first. Phones with changing addresses are left out. Review only: nothing changes on the board.`)}
+   <div class="scroll"><table><thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Places</th><th class="s">Drives</th><th class="s">With you</th><th class="s">Last heard</th><th></th></tr></thead>
+   <tbody id="mvb"></tbody></table></div></div>`;
   const drawMv=()=>{const all=$("#mvall").checked,rows=mv.filter(e=>all||e.alerted||e.hint);
-   $("#mvb").innerHTML=rows.map(e=>`<tr><td>${e.alerted?tier(e.alerted):""} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.radio)} ${esc(e.mac)}</div></td>
-    <td class="${e.hint?"hint":""}">${esc(e.vendor)}</td><td>${e.places}</td><td>${e.drives.length} <span class="msg">(${e.drives.slice(-6).join(", ")})</span></td>
-    <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`drive ${w.drive}: ${(w.km/1.60934).toFixed(1)} mi`).join("<br>"):'<span class="msg">no</span>'}</td>
+   $("#mvb").innerHTML=rows.map(e=>`<tr><td>${e.alerted?tier(e.alerted):""} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mac">${esc(e.radio)} ${esc(e.mac)}</div></td>
+    <td class="${e.hint?"hint":""}">${vend(e.vendor)}</td><td>${e.places}</td><td>${e.drives.length} <span class="msg">(${e.drives.slice(-6).join(", ")})</span></td>
+    <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`<a href="#drives/${w.drive}">drive ${w.drive}</a>: ${(w.km/1.60934).toFixed(1)} mi`).join("<br>"):'<span class="msg">no</span>'}</td>
     <td data-v="${esc(e.last||"")}">${when(e.last)}</td><td>${mapLink(e.lat,e.lon)}</td></tr>`).join("")||'<tr><td colspan="7" class="msg">Nothing yet.</td></tr>'};
-  $("#mvall").onchange=drawMv;drawMv();
+  $("#mvall").onchange=()=>{drawMv();applySearch()};drawMv();
   $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm],[data-keep],[data-unkeep]");if(!b)return;b.disabled=true;
    const body=b.dataset.add?{add:JSON.parse(b.dataset.add)}:b.dataset.rm?{remove:b.dataset.rm}:b.dataset.keep?{keep:b.dataset.keep}:{unkeep:b.dataset.unkeep};
-   try{await post("api/quiet",body);await LOADERS.fixed()}
+   try{await post("api/quiet",body);delete loaded.home;await LOADERS.fixed();applySearch()}
    catch(err){b.disabled=false;alert("Could not change the quiet list: "+err.message)}};
 },
-async "map-tab"(){
-  const d=await get("api/map");
-  if(window._map){window._map.remove();window._map=null}   // refresh: start a fresh map
-  const map=window._map=L.map("map");
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
-  const col={hit:"#3fb950",miss:"#f85149",false:"#d29922",none:"#6e7681",unknown:"#6e7681"},tcol={HIGH:"#f85149",LOW:"#d29922",ECHO:"#5aa9ff",QUIET:"#5aa9ff"};
-  const pts=[];
-  const ml=L.layerGroup(d.marks.map(m=>{pts.push([m.lat,m.lon]);return L.circleMarker([m.lat,m.lon],{radius:8,color:"#000",weight:1,fillColor:col[m.kind],fillOpacity:.95})
-    .bindPopup(`<b>Drive ${m.drive} · mark ${m.mark}</b><br>${KIND[m.kind]}<br>${when(m.time)}${m.lead?"<br>"+esc(m.lead):""}`)})).addTo(map);
-  const al=L.layerGroup(d.alerts.flatMap(a=>{pts.push([a.lat,a.lon]);const out=[L.circleMarker([a.lat,a.lon],{radius:5,color:tcol[a.tier]||"#999",weight:2,fillOpacity:.3})
-    .bindPopup(`${esc(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}<br>${esc(a.mac)} · best ${a.best}<br>drive ${a.drive}, ${when(a.time)}`)];
-    // where it was first heard -> strongest -> last heard
-    if(a.from_lat!=null&&a.to_lat!=null)out.push(L.polyline([[a.from_lat,a.from_lon],[a.lat,a.lon],[a.to_lat,a.to_lon]],{color:tcol[a.tier]||"#999",weight:2,opacity:.7,dashArray:"4 4"}));
-    return out})).addTo(map);
-  const fl=L.layerGroup(d.fixed.map(f=>L.circle([f.lat,f.lon],{radius:Math.max(40,f.spread_m),color:"#a371f7",weight:2,fillOpacity:.1})
-    .bindPopup(`Fixed: ${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<br>${esc(f.mac)}<br>drives ${f.drives.join(", ")}`))).addTo(map);
-  L.control.layers(null,{"Marks":ml,"Alerts (peak signal)":al,"Fixed routers":fl}).addTo(map);
-  if(pts.length)map.fitBounds(pts,{padding:[30,30],maxZoom:15});else map.setView([39.8,-98.5],4);
-  $("#legend").innerHTML=Object.entries({hit:"confirmed",miss:"missed",false:"false alarm",none:"nothing there"}).map(([k,l])=>`<span><i class="dot" style="background:${col[k]}"></i>${l}</span>`).join("")+
-   `<span><i class="dot" style="border:2px solid #d29922"></i>alert, where strongest (dashed: first → last heard)</span><span><i class="dot" style="border:2px solid #a371f7"></i>fixed router</span>`;
-},
+// ---------------- Export ----------------
 async export(){
   const ds=await get("api/drives");
   $("#export").innerHTML=`<p class="msg">Pick drives and download one text file with their marks and alerts, vendor names filled in, ready to drop into a chat with Claude.
@@ -357,32 +475,114 @@ async export(){
     e.target.href="export?drives="+v.join(",")};
 }};
 
+// ---------------- Drives: the list, and one drive ----------------
+const KCOL={hit:"#3fb950",miss:"#f85149",false:"#d29922",none:"#6e7681",unknown:"#6e7681"},TCOL={HIGH:"#f85149",LOW:"#d29922",ECHO:"#5aa9ff",QUIET:"#5aa9ff",IGNORED_FLEET:"#6e7681"};
+const legend=()=>Object.entries({hit:"confirmed",miss:"missed",false:"false alarm",none:"nothing there"}).map(([k,l])=>`<span><i class="dot" style="background:${KCOL[k]}"></i>${l}</span>`).join("")+
+  `<span><i class="dot" style="border:2px solid #f85149"></i>POLICE alert</span><span><i class="dot" style="border:2px solid #d29922"></i>MAYBE alert (dashed: first → last heard)</span><span><i class="dot" style="border:2px solid #a371f7"></i>fixed router</span>`;
+let DRV=null;   // drives, journal and marks, loaded once per refresh
+async function driveData(){if(!DRV||!loaded.drives){loaded.drives=true;const [ds,j,ms,dr]=await Promise.all([get("api/drives"),get("api/journal"),get("api/marks"),get("api/drops")]);DRV={ds,j,ms,dr}}return DRV}
+async function driveView(arg){
+  const el=$("#drives");try{const {ds,j,ms,dr}=await driveData();
+  if(arg){driveOpen=arg;return driveDetail(+arg,ds,j,ms,dr)}
+  driveOpen=null;const newest=ds.length?ds[0].drive:0,seen=+(store.get("aw_seen_drive")||0);
+  const by=(arr,k)=>arr.reduce((o,x)=>((o[x[k]]=o[x[k]]||[]).push(x),o),{});
+  const al=by(j.alerts,"drive"),mk=by(ms,"drive");
+  el.innerHTML=`<p class="msg">${ds.length} drives, newest first. Tap one for its map and everything that alerted, in order.</p>
+   <div class="scroll"><table><thead><tr><th class="s">Drive</th><th class="s">When</th><th class="s">How long</th><th class="s">POLICE</th><th class="s">MAYBE</th><th>Marks</th></tr></thead><tbody>
+   ${ds.map(d=>{const a=al[d.drive]||[],m=mk[d.drive]||[],len=d.first&&d.last?(new Date(d.last)-new Date(d.first))/1000:null;
+     const n=t=>a.filter(x=>x.tier===t).length;
+     return `<tr class="click" data-d="${d.drive}"><td data-v="${d.drive}"><b>${d.drive}</b>${d.drive>seen&&seen?' <span class="tag" style="background:var(--acc)">new</span>':""}</td>
+      <td data-v="${esc(d.first||"")}">${d.first?`${day(d.first)}, ${hm(d.first)}${d.last&&d.last!==d.first?"–"+hm(d.last):""}`:'<span class="msg">no GPS time</span>'}</td>
+      <td data-v="${len??-1}">${len!=null?dur(len):""}</td><td data-v="${n("HIGH")}" class="${n("HIGH")?"t-HIGH":""}">${n("HIGH")||""}</td><td data-v="${n("LOW")}">${n("LOW")||""}</td>
+      <td>${m.map(x=>kindTag(x.kind)).join(" ")}</td></tr>`}).join("")||'<tr><td colspan="6" class="msg">No drives yet.</td></tr>'}</tbody></table></div>`;
+  el.querySelector("tbody").onclick=e=>{const tr=e.target.closest("tr[data-d]");if(tr)show("drives",tr.dataset.d)};
+  if(newest)store.set("aw_seen_drive",String(Math.max(seen,newest)));delete loaded.home;applySearch();
+  }catch(e){el.innerHTML=`<p class="msg">${esc(e.message)}</p>`}}
+async function driveDetail(n,ds,j,ms,dr){
+  const el=$("#drives"),d=ds.find(x=>x.drive===n);
+  const alerts=j.alerts.filter(a=>a.drive===n).slice().sort((a,b)=>(a.time||"").localeCompare(b.time||"")),marks=ms.filter(m=>m.drive===n);
+  const health=dr.find(x=>x.drive===n),i0=ds.findIndex(x=>x.drive===n),prev=ds[i0+1],next=ds[i0-1];
+  if(!d){el.innerHTML=`<p class="msg">Drive ${n} not found. <a href="#drives">all drives</a></p>`;return}
+  const len=d.first&&d.last?(new Date(d.last)-new Date(d.first))/1000:null,cnt=t=>alerts.filter(a=>a.tier===t).length;
+  // one timeline: alerts and marks in time order
+  const items=[...alerts.map((a,i)=>({t:a.time||"",a,i})),...marks.map(m=>({t:m.time||"",m}))].sort((x,y)=>x.t.localeCompare(y.t));
+  el.innerHTML=`<p class="msg"><a href="#drives">← all drives</a>${prev?` · <a href="#drives/${prev.drive}">← drive ${prev.drive}</a>`:""}${next?` · <a href="#drives/${next.drive}">drive ${next.drive} →</a>`:""}</p>
+   <div class="card"><b>Drive ${n}</b> <span class="msg">${d.first?`${day(d.first)}, ${hm(d.first)}–${hm(d.last)}${len!=null?" · "+dur(len):""}`:"no GPS time"}</span>
+   <div class="msg" style="margin:6px 0 0">${cnt("HIGH")?`<span class="t-HIGH">${cnt("HIGH")} POLICE</span> · `:""}${cnt("LOW")} MAYBE${cnt("ECHO")?` · ${cnt("ECHO")} MINOR`:""}${cnt("QUIET")?` · ${cnt("QUIET")} quiet`:""}${cnt("IGNORED_FLEET")?` · ${cnt("IGNORED_FLEET")} silenced`:""}
+    · ${marks.length} mark${marks.length===1?"":"s"} ${marks.map(m=>kindTag(m.kind)).join(" ")}
+    ${health?` · board: ${health.drops||health.ble_drops?`<span class="t-HIGH">${health.drops+health.ble_drops} target frames lost</span>`:"no frames lost"}${health.ble==="off"?' · <span class="t-HIGH">Bluetooth OFF</span>':""}`:""}</div></div>
+   <div class="card" style="padding:8px"><div class="legend msg" style="margin:0 0 6px">${legend()}<span><i class="dot" style="background:#5aa9ff"></i>route (from background samples, marks and alerts)</span></div><div id="dmap"></div></div>
+   <div class="card"><b>What happened, in order</b><p class="msg">Alerts (tap one for its signal over time) and your marks (tap one for everything heard, or to fix it).</p>
+   <div class="scroll"><table><thead><tr>${JHEAD}</tr></thead><tbody id="dt">
+   ${items.map(x=>x.a?journalRow(x.a,x.i):markLine(x.m)).join("")||'<tr><td colspan="9" class="msg">Nothing alerted and no marks.</td></tr>'}
+   </tbody></table></div></div>`;
+  const tb=$("#dt");tb.onclick=e=>{const tr=e.target.closest("tr.click[data-i]");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
+    if(nx&&nx.classList.contains("detail")){nx.remove();return}const dd=document.createElement("tr");dd.className="detail";
+    dd.innerHTML=`<td colspan="9">${alertDetail(alerts[+tr.dataset.i])}</td>`;tr.after(dd)};
+  toggleMark(tb,9);
+  // the map: route, alerts, marks
+  const tr=await get("api/track?drive="+n);
+  if(window._dmap){window._dmap.remove();window._dmap=null}
+  const map=window._dmap=L.map("dmap");
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
+  const pts=tr.map(p=>[p.lat,p.lon]);
+  if(pts.length>1)L.polyline(pts,{color:"#5aa9ff",weight:3,opacity:.6}).addTo(map);
+  alerts.forEach(a=>{if(a.lat==null)return;L.circleMarker([a.lat,a.lon],{radius:6,color:TCOL[a.tier]||"#999",weight:2,fillOpacity:.35})
+    .bindPopup(`${tier(a.tier)} ${esc(a.label||"")}${a.ssid?` "${esc(a.ssid)}"`:""}<br>${esc(a.mac)} · best ${a.best}<br>${clock(a.time)}`).addTo(map);
+    if(a.from_lat!=null&&a.to_lat!=null)L.polyline([[a.from_lat,a.from_lon],[a.lat,a.lon],[a.to_lat,a.to_lon]],{color:TCOL[a.tier]||"#999",weight:2,opacity:.8,dashArray:"4 4"}).addTo(map)});
+  marks.forEach(m=>{if(m.lat==null)return;pts.push([m.lat,m.lon]);L.circleMarker([m.lat,m.lon],{radius:9,color:"#000",weight:1,fillColor:KCOL[m.kind],fillOpacity:.95})
+    .bindPopup(`<b>Mark ${m.mark}</b> · ${KIND[m.kind]}<br>${clock(m.time)} · ${m.mph!=null?Math.round(m.mph)+" mph":""}`).addTo(map)});
+  if(pts.length)map.fitBounds(pts,{padding:[25,25],maxZoom:16});else{map.setView([39.8,-98.5],4);$("#dmap").insertAdjacentHTML("beforebegin",'<p class="msg">No GPS positions on this drive.</p>')}
+  applySearch();
+}
+
+const fwCurrent=fw=>!!(fw.current&&fw.board&&fw.board.have===fw.current.build);
+// ---------------- board problems (Home and Board) ----------------
+function boardProblems(fw,dr,rs,hl){
+  const out=[],cur=fw.current,bd=fw.board,b=fw.builder,recent=s=>{const d=new Date((s||"").slice(0,10)+"T12:00:00");return !isNaN(d)&&(Date.now()-d)<7*864e5};
+  if(bd&&bd.bad)out.push({bad:1,html:`The board went back to its previous firmware (build ${esc(bd.bad)} crashed after installing).`});
+  if(b&&b.error)out.push({bad:1,html:`Builder error: ${esc(b.error)}`});
+  if(cur&&bd&&bd.have!==cur.build)out.push({html:`Board runs ${esc(bd.have||"?")}; newest is ${esc(cur.build)} (installs on its next arrival home).`});
+  const crash=rs.filter(r=>recent(r.uploaded)&&/CRASH|FROZE/.test(r.line)),dip=rs.filter(r=>recent(r.uploaded)&&/POWER/.test(r.line));
+  if(crash.length)out.push({bad:1,html:`${crash.length} crash${crash.length>1?"es":""} in the last week.`});
+  if(dip.length)out.push({html:`${dip.length} power dip${dip.length>1?"s":""} in the last week (the car's USB supply sagged).`});
+  const last=dr.length?dr.reduce((a,x)=>x.drive>a.drive?x:a):null;
+  if(last&&(last.drops||last.ble_drops))out.push({bad:1,html:`Drive ${last.drive}: ${last.drops+last.ble_drops} target frames lost.`});
+  if(last&&last.ble==="off")out.push({bad:1,html:`Drive ${last.drive}: Bluetooth didn't start.`});
+  if(last&&last.queue_full)out.push({html:`Drive ${last.drive}: a capture queue filled up (${esc(last.queue_peak)}).`});
+  const hb=hl.filter(r=>recent(r.uploaded)&&/browned|crashed/.test(r.line));
+  if(hb.length)out.push({html:`${hb.length} power dip${hb.length>1?"s":""} / crash${hb.length>1?"es":""} while joining your Wi-Fi in the last week (Home Wi-Fi log).`});
+  return out}
+
 // Fix a mis-tap or add a note: saved on the server, survives a database rebuild.
 function markFix(m){
-  const cur=m.saw_effective,b=(v,l)=>`<button class="b" data-fix="${v}" style="padding:2px 10px;cursor:pointer${cur===v?";outline:2px solid var(--acc)":""}">${l}</button>`;
+  const cur=m.saw_effective,b=(v,l)=>`<button class="b" data-fix="${v}" style="${cur===v?"outline:2px solid var(--acc)":""}">${l}</button>`;
   return `<div class="fix" data-drive="${m.drive}" data-mark="${m.mark}" style="margin:6px 0 10px">
    <b>You said:</b> ${cur==="POLICE"?"police were there":cur==="NOTHING"?"nothing was there":esc(cur||"?")}${cur!==m.saw?` <span class="msg">(corrected; board said ${esc(m.saw)})</span>`:""}
    &nbsp; ${b("POLICE","Police")} ${b("NOTHING","Nothing")}
-   <input class="fixtext" placeholder="note (optional)" maxlength="200" style="width:220px"> <button class="b" data-fix="" style="padding:2px 10px;cursor:pointer">save note</button>
+   <input class="fixtext" placeholder="note (optional)" maxlength="200" style="width:220px;max-width:100%"> <button class="b" data-fix="">save note</button>
    ${(m.notes||[]).filter(n=>n.text).map(n=>`<div class="msg">note: ${esc(n.text)}</div>`).join("")}</div>`}
 document.addEventListener("click",async ev=>{const b=ev.target.closest("[data-fix]");if(!b)return;const box=b.closest(".fix");
   const text=box.querySelector(".fixtext").value.trim(),saw=b.dataset.fix;if(!saw&&!text)return;b.disabled=true;
-  try{await post("api/note",{drive:+box.dataset.drive,mark:+box.dataset.mark,saw,text});for(const k in loaded)delete loaded[k];
-   b.textContent="saved";setTimeout(()=>show((location.hash||"#overview").slice(1)),400)}
+  try{await post("api/note",{drive:+box.dataset.drive,mark:+box.dataset.mark,saw,text});for(const k in loaded)delete loaded[k];DRV=null;
+   b.textContent="saved";setTimeout(route,400)}
   catch(err){b.disabled=false;alert("Not saved: "+err.message)}});
 function markDetail(m){
   const al=m.lines.filter(l=>l.kind==="ALERT"||l.kind==="EARLIER"),hd=m.lines.filter(l=>l.kind==="WIFI"||l.kind==="BLE");
   const rel=(at,ms)=>at?`<td data-v="${esc(at)}">${clock(at)}</td>`:`<td data-v="${-(ms??0)}">${ms!=null?Math.round(ms/1000)+" s before":""}</td>`;
-  return `${markFix(m)}${al.length?`<b>Alerting</b><table>${al.map(l=>`<tr><td>${esc(l.kind)}</td><td>${tier(l.tier)} ${esc(l.label||"")} ${l.ssid?`"${esc(l.ssid)}"`:""}</td>
-   <td class="mono">${esc(l.mac)}</td><td>${esc(l.vendor)}</td><td>best ${l.best??l.rssi}</td><td>${spark(l.tl,260,70,true)}</td><td>${mapLink(l.at_lat,l.at_lon)}</td></tr>`).join("")}</table>`:""}
+  return `${markFix(m)}${al.length?`<b>Alerting</b><div class="scroll"><table>${al.map(l=>`<tr><td>${esc(l.kind)}</td><td>${tier(l.tier)} ${esc(l.label||"")} ${l.ssid?`"${esc(l.ssid)}"`:""}</td>
+   <td class="mono">${esc(l.mac)}</td><td>${vend(l.vendor)}</td><td>best ${l.best??l.rssi}</td><td>${spark(l.tl,260,70,true)}</td><td>${mapLink(l.at_lat,l.at_lon)}</td></tr>`).join("")}</table></div>`:""}
    <b>Heard in the 30 s before (${hd.length})</b> <span class="msg">Click a column to sort. "Elsewhere" = how many other marks it was heard in.</span>
    <div class="scroll"><table><thead><tr><th class="s">Radio</th><th class="s">Address</th><th class="s">Vendor</th><th class="s">Name</th><th class="s">Signal</th>
    <th class="s">First heard</th><th class="s">Last heard</th><th class="s">Seconds heard</th><th class="s">Elsewhere</th><th class="s">Talking to</th></tr></thead><tbody>
-   ${hd.map(l=>`<tr><td>${esc(l.kind)}</td><td class="mono">${esc(l.mac)}${l.alerted?` <span class="t-LOW">${esc(l.alerted)}</span>`:""}</td><td>${esc(l.vendor)}</td>
+   ${hd.map(l=>`<tr><td>${esc(l.kind)}</td><td class="mono">${esc(l.mac)}${l.alerted?` <span class="t-LOW">${esc(l.alerted)}</span>`:""}</td><td>${vend(l.vendor)}</td>
     <td>${esc(l.ssid||l.name||"")}${l.wps?`<div class="msg">WPS: ${esc(l.wps)}</div>`:""}</td><td>${l.rssi??""}</td>${rel(l.first_at,l.first_ms)}${rel(l.last_at,l.ago_ms)}
     <td>${l.secs??""}</td><td>${l.elsewhere}</td><td class="mono">${esc(l.peer||"")}</td></tr>`).join("")}</tbody></table></div>`;
 }
-show(TABS.some(t=>t[0]===location.hash.slice(1))?location.hash.slice(1):"overview");
+// old bookmarks: #overview, #map-tab
+if(/^#(overview)$/.test(location.hash))history.replaceState(null,"","#home");
+if(/^#(map-tab)$/.test(location.hash))history.replaceState(null,"","#allmap");
+route();
 </script>
 </body>
 </html>

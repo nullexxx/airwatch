@@ -506,6 +506,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
         if rel in api:
             return self.json(api[rel]())
+        if rel == "api/track":
+            try:
+                return self.json(STORE.track(int(q.get("drive", ["0"])[0] or 0)))
+            except ValueError:
+                return self.reply(400, "bad drive")
         if rel == "api/mark":
             try:
                 mid = int(q.get("id", ["0"])[0] or 0)

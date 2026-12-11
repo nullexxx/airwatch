@@ -847,11 +847,34 @@ class Store:
         return {"marks": marks, "alerts": alerts, "fixed": [f for f in self.fixed() if f["stationary"]]}
 
     def drives(self):
+        """One row per drive: first / last time anything was logged (marks, background
+        samples, alerts), and how many marks, alerts and samples."""
         with self.db() as c:
             return [dict(r) for r in c.execute(
-                "SELECT drive, MIN(time) AS first, COUNT(*) AS n, SUM(kind='m') AS marks, SUM(kind='a') AS alerts FROM ("
-                " SELECT drive, time, 'm' AS kind FROM marks WHERE saw IS NOT 'AUTO' UNION ALL SELECT drive, time, 'a' FROM alerts"
-                ") GROUP BY drive ORDER BY drive DESC")]
+                "SELECT drive, MIN(time) AS first, MAX(time) AS last, COUNT(*) AS n, SUM(kind='m') AS marks, "
+                "SUM(kind='a') AS alerts, SUM(kind='s') AS samples FROM ("
+                " SELECT drive, time, CASE WHEN saw IS 'AUTO' THEN 's' ELSE 'm' END AS kind FROM marks"
+                " UNION ALL SELECT drive, time, 'a' FROM alerts"
+                ") GROUP BY drive HAVING SUM(kind IN ('m','a')) > 0 ORDER BY drive DESC")]
+
+    def track(self, drive):
+        """Where one drive went, as far as the logs tell: background samples (every
+        3 min), marks, and where each alert was first heard / strongest / last heard,
+        in time order. For the drive map on the review page."""
+        pts = []
+        with self.db() as c:
+            for r in c.execute("SELECT time, lat, lon, mph, saw FROM marks WHERE drive=? AND lat IS NOT NULL", (drive,)):
+                pts.append({"time": r["time"], "lat": r["lat"], "lon": r["lon"], "mph": r["mph"],
+                            "kind": "sample" if r["saw"] == "AUTO" else "mark"})
+            for r in c.execute("SELECT time, dur, lat, lon, from_lat, from_lon, to_lat, to_lon, mph FROM alerts "
+                               "WHERE drive=? AND time IS NOT NULL", (drive,)):
+                end = iso_plus_s(r["time"], r["dur"]) or r["time"]
+                for t, la, lo in ((r["time"], r["from_lat"], r["from_lon"]), (r["time"], r["lat"], r["lon"]),
+                                  (end, r["to_lat"], r["to_lon"])):
+                    if la is not None:
+                        pts.append({"time": t, "lat": la, "lon": lo, "mph": r["mph"], "kind": "alert"})
+        pts.sort(key=lambda p: p["time"] or "")
+        return pts
 
     def finder(self):
         """Signature finder: every detail logged about the devices in each

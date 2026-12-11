@@ -1,0 +1,80 @@
+# Bench tests for the three-board AirWatch
+
+Planned layout: three Seeed XIAO boards side by side on one carrier, one radio
+job each. You manage it as one device: the main board does the logging,
+uploads and updates for all three.
+
+| Board | Listens to | Also does |
+|---|---|---|
+| XIAO ESP32-S3 (the current board) | 2.4 GHz Wi-Fi only (its Bluetooth goes off) | GPS, screen, button, alerts, logs, uploads, updates the other two |
+| XIAO ESP32-S3 (new) | Bluetooth only, full time | sends what it hears to the main board |
+| XIAO ESP32-C5 (new) | 5 GHz Wi-Fi only | sends what it hears to the main board |
+
+These two sketches come first: each new board on its own, on USB, to prove it
+does its job before anything is wired or built into the case. Neither one
+transmits.
+
+## 1. Bluetooth board: `ble_scanner/`
+
+Alternates 30 s listening like the main board does today (30 ms of every
+120 ms, the radio is shared with Wi-Fi) with 30 s listening full time, and
+after each pair prints how many more devices and adverts full time heard.
+
+Build with the same toolchain as the main firmware (core 3.3.13,
+NimBLE-Arduino 2.6.0; see the main README's install commands):
+
+```bash
+arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3 --build-property "compiler.c.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1" --build-property "compiler.cpp.extra_flags=-DCONFIG_BT_NIMBLE_EXT_ADV=1 -DMYNEWT_VAL_BLE_EXT_ADV=1" --upload -p PORT bench/ble_scanner
+```
+
+```bash
+arduino-cli monitor -p PORT -c baudrate=115200
+```
+
+Look for lines like `full time heard 3.1x the devices`. Commands: `a` A/B
+test on/off, `c` long range on/off, `v` print each new device, `h` help.
+
+## 2. 5 GHz board: `c5_5ghz/`
+
+Fit a **dual-band 2.4/5 GHz** antenna first (the one in the box is 2.4 GHz
+only). Cycles channels 36-48 and 149-165 (plus one radar-shared channel per
+cycle), lists every network it hears, every device it sees talking to a
+network, and names searched for. Makers seen on police gear in the logs
+(Cradlepoint, Sierra AirLink, Axon, Motorola Solutions) are marked `<<`.
+Every 10 s it prints a summary with frames per channel.
+
+```bash
+arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32C5 --upload -p PORT bench/c5_5ghz
+```
+
+```bash
+arduino-cli monitor -p PORT -c baudrate=115200
+```
+
+What to check:
+- `5 GHz only: ESP_OK`, `listening: ESP_OK` and `channel 36 accepted` at start;
+- your own router's 5 GHz network shows up with its channel;
+- `frames per channel` counts on several channels (the channel switching works);
+- `driver type mismatches`: if large, the driver mislabels frames (a reported
+  C5 issue); the sketch reads the frame itself, so it still works.
+
+Commands: `s` summary, `l36` stay on channel 36 (`l0` cycle again), `d` radar
+channels on/off, `w200` 200 ms per channel, `v` new lines on/off, `r` clear.
+
+## 3. Later: wiring (8 wires) for the final build
+
+Five pins on the main board are free (D0, D6, D8, D9, D10); the two links use
+four. Each new board gets 5 V, GND and two data wires; updates for both go
+over those same data wires (each board keeps its old firmware to fall back to).
+
+| From | To | What |
+|---|---|---|
+| main 5V | C5 5V, Bluetooth S3 5V | power |
+| main GND | C5 GND, Bluetooth S3 GND | ground |
+| C5 D6 (TX, GPIO11) | main D8 (GPIO7) | 5 GHz data to the main board |
+| main D9 (GPIO8) | C5 D7 (RX, GPIO12) | commands and updates to the C5 |
+| Bluetooth S3 D6 (TX, GPIO43) | main D10 (GPIO9) | Bluetooth data to the main board |
+| main D0 (GPIO1) | Bluetooth S3 D7 (RX, GPIO44) | commands and updates to the Bluetooth board |
+
+Spare on the main board afterwards: D6. Don't join the boards' 3V3 pins (each
+makes its own from 5 V). Antennas: one each, the C5's must cover 5.15-5.85 GHz.

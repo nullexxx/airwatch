@@ -44,8 +44,11 @@
 // #define HOME_GATEWAY     "192.168.20.1"
 
 // Optional: where home is. Normally not needed - the board learns it the
-// first time it is joined to your Wi-Fi and parked (with a GPS fix) and keeps
-// it on the board. Set it here to fix it instead (decimal degrees).
+// first time it is parked next to your Wi-Fi (GPS fix, strong signal, 8 s) and
+// keeps it on the board. Optionally give it a starting point here (decimal
+// degrees, your parking spot): it uses that until it has measured home itself
+// and keeps refining after; changing these values starts it over from them.
+// With the builder, saving this file is enough.
 // #define HOME_LAT         37.12345f
 // #define HOME_LON         -77.12345f
 

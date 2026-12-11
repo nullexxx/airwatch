@@ -260,8 +260,11 @@ It brightens as the signal gets stronger. Type `led` to run a colour test.
 ## Web page
 
 **At home, with GPS (the normal case).** The board learns where home is the
-first time it's joined to your Wi-Fi and parked for 15 s (or set `HOME_LAT` /
-`HOME_LON` in `secrets.h`). After that, position decides:
+first time it's parked next to your Wi-Fi (GPS fix, strong signal, 8 s) and keeps
+refining it on later arrivals. `HOME_LAT` / `HOME_LON` in `secrets.h` optionally give
+it a starting point (learning still runs on top; changing them starts over from
+them). The Home Wi-Fi log says "home spot learned" when it has it. After that,
+position decides:
 - it joins your Wi-Fi only within **75 m** of home, never from down the road;
 - inside that area a weak or dropped connection never counts as leaving: it
   keeps reconnecting;

@@ -545,7 +545,8 @@ constexpr uint32_t HOME_PARKED_REARM_MS       = 20000;   // GPS stopped this lon
 constexpr uint32_t HOME_REARM_STEADY_MS       = 30000;   // no GPS fix: home heard this long re-arms a drive-away lock
 constexpr float    HOME_AREA_IN_M             = 75.0f;   // home area (GPS): join the Wi-Fi only within this of home ...
 constexpr float    HOME_AREA_OUT_M            = 150.0f;  // ... and back to listening only beyond this
-constexpr uint32_t HOME_LEARN_MS              = 15000;   // joined + GPS stopped this long: this is home (first time)
+constexpr uint32_t HOME_LEARN_MS              = 8000;    // stopped this long next to your Wi-Fi (GPS fix): this is home
+constexpr int8_t   HOME_LEARN_RSSI            = -72;     // ...with your Wi-Fi this strong (the driveway, not down the street)
 constexpr uint32_t HOME_MOVE_MS               = 300000;  // ... this long somewhere else entirely: you moved
 constexpr int8_t   HOME_JOIN_RSSI             = -78;     // start joining at this or better (not from the street) ...
 constexpr uint32_t HOME_JOIN_ANYWAY_MS        = 30000;   // ... or once stopped, or after hearing it this long
@@ -3304,13 +3305,14 @@ static bool homeDriving(uint32_t now) {
 // Where home is decides home mode whenever the GPS has a fix: join the Wi-Fi
 // only within HOME_AREA_IN_M (not from down the road), never treat a weak or
 // dropped link there as leaving, and go back to listening beyond
-// HOME_AREA_OUT_M. The spot is learned the first time the board is joined
-// and parked (HOME_LEARN_MS stopped), kept on the board (NVS), refined on
-// later arrivals; HOME_LAT / HOME_LON in secrets.h fix it instead.
+// HOME_AREA_OUT_M. The spot is learned the first time the board is parked
+// next to your Wi-Fi (HOME_LEARN_MS stopped, signal HOME_LEARN_RSSI or
+// stronger, joined or not), kept on the board (NVS), refined on
+// later arrivals; HOME_LAT / HOME_LON in secrets.h give it a starting point.
 // Without a fix the Wi-Fi rules decide, as before.
 float homeLat = 0, homeLon = 0;
 bool  homePosKnown = false;
-bool  homePosFixed = false;          // from secrets.h: never learned over
+const char* homePosSource = "not learned yet";   // for the console / status
 
 static float metersBetween(float aLat, float aLon, float bLat, float bLon) {
   const float dy = (aLat - bLat) * 111320.0f;
@@ -3324,44 +3326,60 @@ static HomeArea homeArea(uint32_t now) {
   return d <= HOME_AREA_IN_M ? AREA_INSIDE : d > HOME_AREA_OUT_M ? AREA_OUTSIDE : AREA_NEAR;
 }
 
+// HOME_LAT / HOME_LON in secrets.h are a starting point, not a lock: the
+// board uses them until it has measured home itself, keeps refining after
+// that, and starts over from them whenever you change them in secrets.h.
 static void homePosBegin() {
-#if defined(HOME_LAT) && defined(HOME_LON)
-  homeLat = HOME_LAT; homeLon = HOME_LON;
-  homePosKnown = homePosFixed = true;
-#else
   Preferences p;
-  if (p.begin("homepos", true)) {
-    if (p.isKey("lat")) { homeLat = p.getFloat("lat", 0); homeLon = p.getFloat("lon", 0); homePosKnown = true; }
-    p.end();
+  if (!p.begin("homepos", false)) return;
+#if defined(HOME_LAT) && defined(HOME_LON)
+  const float sLat = HOME_LAT, sLon = HOME_LON;
+  if (!p.isKey("slat") || p.getFloat("slat", 0) != sLat || p.getFloat("slon", 0) != sLon) {
+    p.putFloat("slat", sLat); p.putFloat("slon", sLon);   // new or changed in secrets.h: start from it
+    p.putFloat("lat", sLat);  p.putFloat("lon", sLon);
   }
+  homePosSource = "secrets.h starting point, refined by learning";
 #endif
-  Console.printf("[HOME] home area: %s\n", homePosKnown ? (homePosFixed ? "set in secrets.h" : "learned")
-                                                       : "not learned yet (first parked arrival)");
+  if (p.isKey("lat")) {
+    homeLat = p.getFloat("lat", 0); homeLon = p.getFloat("lon", 0); homePosKnown = true;
+#if !(defined(HOME_LAT) && defined(HOME_LON))
+    homePosSource = "learned";
+#endif
+  }
+  p.end();
+  Console.printf("[HOME] home area: %s\n", homePosSource);
 }
+
+static void homeLog(uint32_t now, const char* fmt, ...);
 
 static void homePosSave(float lat, float lon, const char* why) {
   homeLat = lat; homeLon = lon; homePosKnown = true;
   Preferences p;
   if (p.begin("homepos", false)) { p.putFloat("lat", lat); p.putFloat("lon", lon); p.end(); }
-  Console.printf("[HOME] home area %s\n", why);
+  homeLog(millis(), "home spot %s", why);
 }
 
-// maintTick, while joined to the home Wi-Fi.
-static void homePosLearn(uint32_t now) {
+// Learns (and later refines) the home spot: stopped, with a GPS fix, next to
+// your own Wi-Fi - wifiRssi is its signal (the sniffer's while listening or
+// joining, the link's once joined). It used to need "joined and parked 15 s";
+// arrivals join within seconds and the car is often switched off right after,
+// so a board could go weeks without learning home (and without it, a stop
+// sign within Wi-Fi range counted as being home). Called while listening
+// (homeTick) and in home Wi-Fi mode (maintTick).
+static void homePosLearn(uint32_t now, int wifiRssi) {
   static uint32_t stoppedSince = 0;
   static bool refined = false;                 // once per boot
-  if (homePosFixed) return;
-  if (!gpsFixFresh(now) || gps.speedMph >= HOME_STOPPED_MPH) { stoppedSince = 0; return; }
+  if (!gpsFixFresh(now) || gps.speedMph >= HOME_STOPPED_MPH || wifiRssi < HOME_LEARN_RSSI) { stoppedSince = 0; return; }
   if (stoppedSince == 0) stoppedSince = now;
   const uint32_t still = now - stoppedSince;
   const float lat = static_cast<float>(gps.lat), lon = static_cast<float>(gps.lon);
   if (!homePosKnown) {
-    if (still >= HOME_LEARN_MS) homePosSave(lat, lon, "learned (joined and parked)");
+    if (still >= HOME_LEARN_MS) homePosSave(lat, lon, "learned (parked next to your Wi-Fi)");
     return;
   }
   const float d = metersBetween(lat, lon, homeLat, homeLon);
   if (d > 2 * HOME_AREA_OUT_M) {
-    if (still >= HOME_MOVE_MS) homePosSave(lat, lon, "moved (joined and parked somewhere new)");
+    if (still >= HOME_MOVE_MS) homePosSave(lat, lon, "moved (parked next to your Wi-Fi somewhere new)");
   } else if (!refined && still >= HOME_LEARN_MS && d > 10.0f) {
     refined = true;                            // average in today's spot a little
     homePosSave(homeLat + (lat - homeLat) * 0.2f, homeLon + (lon - homeLon) * 0.2f, "refined");
@@ -6827,7 +6845,7 @@ static void maintTick(uint32_t now) {
     static uint32_t lastReconnect = 0;
     const HomeArea area = homeArea(now);
     if (area == AREA_OUTSIDE) maintExit("left the home area (GPS)", MAINT_EXIT_LEAVE);
-    if (up) homePosLearn(now);
+    homePosLearn(now, up ? WiFi.RSSI() : homeBeaconRssi);   // joining or joined
     // In the home area, or stopped: a poor link is never "leaving".
     const bool parked = area == AREA_INSIDE || area == AREA_NEAR ||
                         (gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH);
@@ -6894,6 +6912,7 @@ static void homeTick(uint32_t now) {
   else if (stoppedSince == 0) stoppedSince = now;
   const bool heardNow = haveSeen && (now - lastSeen) < HOME_GAP_MS;
   const bool settled  = streak && (now - streakStart) >= HOME_SETTLE_MS;
+  homePosLearn(now, heardNow ? homeBeaconRssi : -127);   // parked next to your Wi-Fi: this is home
 
   // Why it is not joining, written to the home log once each time the reason
   // changes - only while the home Wi-Fi is in view (not all over town).
@@ -6973,12 +6992,18 @@ static void homeTick(uint32_t now) {
   // home mode back (it would stop Wi-Fi listening mid-encounter).
   const bool holdForAlert = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow &&
                             (now - streakStart) < HOME_STEADY_MS;   // not forever: a neighbour's gear
-  // Not from the street: a decent signal, or stopped, or heard for a while.
-  const bool joinable = homeBeaconRssi >= HOME_JOIN_RSSI || stoppedNow ||
+  // Not from the street: a decent signal, or stopped a while (a stop sign
+  // down the road is only a few seconds), or heard for a while.
+  const bool stoppedLong = stoppedSince != 0 && (now - stoppedSince) >= HOME_NEAR_STOPPED_MS;
+  const bool joinable = homeBeaconRssi >= HOME_JOIN_RSSI || stoppedLong ||
                         (now - streakStart) >= HOME_JOIN_ANYWAY_MS;
   if (!settled) return;
   if (holdForAlert) { hold(4, "POLICE alert while moving"); return; }
-  if (!joinable) { hold(6, "no GPS fix, home Wi-Fi still weak and moving"); return; }
+  if (!joinable) {
+    if (gpsFixFresh(now)) hold(6, "home spot not learned yet, home Wi-Fi still weak and not parked");
+    else                  hold(7, "no GPS fix, home Wi-Fi still weak and not parked");
+    return;
+  }
   arrivalHeardAt = streakStart;
   maintEnter(now, "home Wi-Fi in view");
 }

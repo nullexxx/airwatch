@@ -142,9 +142,17 @@ def resets_read():
     return _log_lines("resets", 50)
 
 
+def feet_or_miles(m):
+    return f"{round(m * 3.28084 / 10) * 10} ft" if m < 322 else f"{m / 1609.34:.1f} mi"
+
+
 def homelog_read():
-    """The board's home Wi-Fi decisions (newest first): joining, waiting and why, leaving, locks."""
-    return _log_lines("homelog", 80)
+    """The board's home Wi-Fi decisions (newest first): joining, waiting and why, leaving, locks.
+    The board logs metres (home_m=); shown in feet / miles."""
+    out = _log_lines("homelog", 80)
+    for e in out:
+        e["line"] = re.sub(r"home_m=(\d+)", lambda m: "home=" + feet_or_miles(int(m.group(1))).replace(" ", ""), e["line"])
+    return out
 
 
 def keep_read():

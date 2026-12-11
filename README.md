@@ -265,12 +265,12 @@ refining it on later arrivals. `HOME_LAT` / `HOME_LON` in `secrets.h` optionally
 it a starting point (learning still runs on top; changing them starts over from
 them). The Home Wi-Fi log says "home spot learned" when it has it. After that,
 position decides:
-- it joins your Wi-Fi only within **75 m** of home, never from down the road;
+- it joins your Wi-Fi only within **250 ft** of home, never from down the road;
 - inside that area a weak or dropped connection never counts as leaving: it
   keeps reconnecting;
-- it goes back to listening as soon as you're **150 m** away (or driving), and
+- it goes back to listening as soon as you're **500 ft** away (or driving), and
   is ready for the next arrival straight away;
-- 75–150 m from the home spot (GPS drift, or parked somewhere other than where
+- 250–500 ft from the home spot (GPS drift, or parked somewhere other than where
   it learned home) it joins once you've been stopped there 10 s;
 - after Exit or the 15-minute idle timeout it stays out until you've left the
   home area. A "drove off" exit that was wrong clears itself once you're
@@ -411,7 +411,7 @@ out of your marks lists, cleared by ERASE, and capped at 2 MB between uploads.
 | Alert journal | every alert with start and end time, plus the ones that keep coming back; click one for its signal over time and where it was first, most strongly and last heard |
 | Repeat offenders | devices alerting in several marks; transmitters heard where you saw police in different places |
 | Scorecard | every signature that has alerted: alerts, drives, confirmations vs false alarms (and hit rate), cluster alerts, and how far you usually drove while hearing it. The quick way to decide which signatures to keep, promote or delete |
-| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 300 m of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within 500 m of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building. **Automatic quiet**: generic routers (Cradlepoint, Sierra AirLink, Peplink; never police-specific makers or police-type names) that only ever alerted MAYBE, at the same spot on 3+ drives over 2+ days, on at least 80% of the drives that passed that spot, and nowhere near a place you marked police, quiet themselves the same way (300 m, still logged) and drop off by themselves if any of that changes; **keep alerting** exempts one, `AIRWATCH_AUTO_QUIET: "0"` on the receiver turns it off. Below it, **Moves around**: devices heard at 3+ places at least 500 m apart (a vehicle, not a building), flagged when one travelled a kilometre or more of your route with you; police-type and alerting ones first. Review only |
+| Fixed routers | things that alert at the same spot on different drives (a building, not a vehicle), for you to review. **Quiet** silences one only within 1,000 ft of that spot; the board fetches the list on its next arrival (no rebuild). Another radio of a quieted router shows as quiet too. It needs the same spot on 3 different drives to count as stationary (2 = "watching"). Anything heard at, or within a third of a mile of, a place you marked police can't be quieted: a patrol car parked in the same place every day (a radar spot, a station lot) looks just like a building. **Automatic quiet**: generic routers (Cradlepoint, Sierra AirLink, Peplink; never police-specific makers or police-type names) that only ever alerted MAYBE, at the same spot on 3+ drives over 2+ days, on at least 80% of the drives that passed that spot, and nowhere near a place you marked police, quiet themselves the same way (1,000 ft, still logged) and drop off by themselves if any of that changes; **keep alerting** exempts one, `AIRWATCH_AUTO_QUIET: "0"` on the receiver turns it off. Below it, **Moves around**: devices heard at 3+ places at least a third of a mile apart (a vehicle, not a building), flagged when one travelled two-thirds of a mile or more of your route with you; police-type and alerting ones first. Review only |
 | Map | marks, alert positions and fixed routers on OpenStreetMap |
 | Export for Claude | one text file for the drives you pick, vendor names filled in, to drop into a chat |
 
@@ -546,7 +546,7 @@ The signature tables are near the top of `airwatch_v2.ino`:
 | `bleCompanyTargets`, `bleServiceTargets`, `bleNameTargets` | Bluetooth |
 | `ignoredSsidTargets` | Fire, EMS, transit and school fleets (silenced) |
 | `quietSsidTargets` | factory-named branch or kiosk routers: silent, but saved in marks and the journal |
-| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed, each as `MAC@lat,lon;`, in addition to the review page's Quiet list (`data/quiet_routers.txt`, fetched by the board on arrival; 128 in total). Silent (still logged) only within 300 m of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
+| `QUIET_ROUTERS` (in `secrets.h`) | routers you reviewed, each as `MAC@lat,lon;`, in addition to the review page's Quiet list (`data/quiet_routers.txt`, fetched by the board on arrival; 128 in total). Silent (still logged) only within 1,000 ft of that spot with a GPS fix, so one that is really in a vehicle still alerts anywhere else. Kept in `secrets.h` because the spots show where you drive |
 
 Some signatures are built into the code rather than a table:
 - the Axon body-camera tag (`AXON_BWC_TAG`);

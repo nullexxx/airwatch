@@ -58,6 +58,8 @@ const TABS=[["overview","Overview"],["marks","Marks"],["police","Police sighting
 ["repeat","Repeat offenders"],["score","Scorecard"],["fixed","Fixed routers"],["map-tab","Map"],["export","Export for Claude"]];
 const KIND={hit:"Confirmed",miss:"Missed",false:"False alarm",none:"Nothing there",unknown:"?"};
 const $=s=>document.querySelector(s);
+// Distances are kept in metres; shown in feet (short) or miles.
+const dist=m=>m==null||m===""?"":(m<322?Math.round(m*3.28084/10)*10+" ft":(m/1609.34).toFixed(1)+" mi");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const get=async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+": "+r.status);return r.json()};
 const post=async(u,body)=>{const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-AirWatch":"1"},body:JSON.stringify(body)});
@@ -127,17 +129,17 @@ async overview(){
    <div class="card"><b>Arrivals home</b><p class="msg">How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
    to join (it waits 3 s, longer while a POLICE alert is on or you're still moving). <b>Joined</b> = joining took (direct = straight to the strongest
    access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download. <b>Where</b> = where the GPS put the board when it started joining:
-   inside the home area, "near" (75&ndash;150 m from the home spot) or no fix yet, and how far from the home spot.</p>
+   inside the home area, "near" (250&ndash;500 ft from the home spot) or no fix yet, and how far from the home spot.</p>
    ${ar.length?`<div class="scroll"><table><thead><tr><th>When</th><th>Drive</th><th>Waited</th><th>Joined</th><th>Signal</th><th>Upload</th><th>Update</th><th>Where</th></tr></thead><tbody>
    ${ar.map(a=>`<tr><td class="msg">${esc(a.at)}</td><td>${a.drive??""}</td><td>${sec(a.wait_ms)}</td>
     <td>${sec(a.join_ms)} <span class="msg">${a.fast?"direct":"scan"}${a.assoc_ms?` · connect ${sec(a.assoc_ms)} + address ${sec(a.join_ms-a.assoc_ms)}`:""}</span></td><td>${a.rssi??""} dBm <span class="msg">ch ${a.ch??""}</span></td>
     <td>${sec(a.upload_ms)} <span class="msg">${a.bytes!=null?Math.round(a.bytes/1024)+" KB":""}</span></td>
     <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td>
-    <td>${esc(a.area==="nofix"?"no GPS fix":a.area||"")} <span class="msg">${a.home_m!=null?a.home_m+" m":""}</span></td></tr>`).join("")}</tbody></table></div>`
+    <td>${esc(a.area==="nofix"?"no GPS fix":a.area||"")} <span class="msg">${a.home_m!=null?dist(a.home_m):""}</span></td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">None yet. (Reported from this firmware version on.)</p>'}</div>
    <div class="card"><b>Home Wi-Fi log</b><p class="msg">What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
    and sent on the next arrival: when it started <b>joining</b> and why, why it was <b>not joining</b> while your Wi-Fi was in view, when it <b>left</b>
-   and why. <b>home_m</b> = metres from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.</p>
+   and why. <b>home</b> = how far from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.</p>
    ${hl.length?`<div class="scroll"><table><tbody>${hl.slice(0,40).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/not joining/.test(r.line)?"t-LOW":/browned|crashed|locked/.test(r.line)?"t-HIGH":""}">${esc(r.line)}</td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">Nothing yet. (Sent on arrival from this firmware version on.)</p>'}</div>
    <div class="card"><b>Crashes and power dips</b><p class="msg">Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
@@ -188,7 +190,7 @@ async score(){
    <th class="s">Confirmed</th><th class="s">False alarms</th><th class="s">Hit rate</th><th class="s">Cluster</th><th class="s">Moved (median)</th></tr></thead><tbody>
    ${r.map(s=>`<tr><td>${s.tiers.map(t=>tier(t)).join(" ")} ${esc(s.label)}</td><td>${s.alerts}</td><td>${s.drives}</td><td>${s.devices}</td>
     <td>${s.confirmed}</td><td>${s.false}</td><td data-v="${s.hit_rate??-1}">${pct(s.hit_rate)}</td><td>${s.cluster||""}</td>
-    <td data-v="${s.moved_median??-1}">${s.moved_median!=null?(s.moved_median>=1000?(s.moved_median/1609).toFixed(1)+" mi":s.moved_median+" m"):""}</td></tr>`).join("")
+    <td data-v="${s.moved_median??-1}">${s.moved_median!=null?dist(s.moved_median):""}</td></tr>`).join("")
     ||'<tr><td colspan="9" class="msg">No alerts yet.</td></tr>'}</tbody></table></div>`;
 },
 async police(){
@@ -235,13 +237,13 @@ async journal(){
    ${j.frequent.map(f=>`<tr><td>${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<div class="mono msg">${esc(f.mac)}</div></td><td>${esc(f.vendor)}</td>
    <td>${f.alerts}</td><td>${f.drives}</td><td>${f.best??""}</td><td>${when(f.last)}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Nothing yet.</td></tr>'}</tbody></table></div></div>
    <input type="search" id="jq" placeholder="Filter (name, MAC, tier…)"><p class="msg">Click a column to sort, or a row to see its signal over time.</p><div class="scroll"><table><thead><tr>
-   <th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th class="s" title="How far you drove while hearing it: a roadside router is a few hundred m">Moved</th><th></th></tr></thead><tbody id="jt"></tbody></table></div>`;
+   <th class="s">Started</th><th class="s">Ended</th><th class="s">What</th><th class="s">Best signal</th><th>Signal over time</th><th class="s">Lasted</th><th class="s">Speed</th><th class="s" title="How far you drove while hearing it: a roadside router is a few hundred feet">Moved</th><th></th></tr></thead><tbody id="jt"></tbody></table></div>`;
   const idx=j.alerts.map((a,i)=>[a,i,JSON.stringify(a).toLowerCase()]);   // index + search text, once
   const draw=()=>{const q=$("#jq").value.toLowerCase();$("#jt").innerHTML=idx.filter(([a,i,t])=>!q||t.includes(q)).map(([a,i])=>
    `<tr class="click" data-i="${i}"><td data-v="${esc(a.time||"")}">${when(a.time)}<div class="msg">drive ${a.drive}</div></td><td data-v="${esc(a.end||"")}">${clock(a.end)}</td>
     <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}
     <div class="mono msg">${esc(a.src)} ${esc(a.mac)} · ${esc(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}</div>${a.cluster?'<span class="tag" style="background:var(--low)" title="Heard together with other police-type gear">cluster</span>':""}</td>
-    <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?(a.moved>=1000?(a.moved/1609).toFixed(1)+" mi":a.moved+" m"):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
+    <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?dist(a.moved):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`).join("")};
   $("#jt").onclick=e=>{const tr=e.target.closest("tr.click");if(!tr||e.target.tagName==="A")return;const nx=tr.nextElementSibling;
     if(nx&&nx.classList.contains("detail")){nx.remove();return}const a=j.alerts[+tr.dataset.i];const d=document.createElement("tr");d.className="detail";
     d.innerHTML=`<td colspan="9">${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
@@ -261,7 +263,7 @@ async repeat(){
     <td>${e.n_drives}</td><td class="${e.confirmed?"t-HIT":""}">${e.confirmed}</td><td>${e.false}</td>
     <td>${e.drives.slice(-15).map(d=>`D${d.drive} ${said[d.said]}`).join(" ")}${e.drives.length>15?` <span class="msg">(+${e.drives.length-15} earlier)</span>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="6" class="msg">Nothing has beeped on two different drives yet.</td></tr>'}</tbody></table></div></div>
-   <div class="card"><b>Heard at police sightings in different places</b><p class="msg">Any transmitter, alerting or not, heard where you saw police in two or more places at least 500 m apart, on two or more drives
+   <div class="card"><b>Heard at police sightings in different places</b><p class="msg">Any transmitter, alerting or not, heard where you saw police in two or more places at least a third of a mile apart, on two or more drives
    (${r.police_drive_count} drives with police so far). Ones also heard on other drives are usually just along your route.</p><div class="scroll"><table>
    <thead><tr><th>Transmitter</th><th>Vendor</th><th>Places</th><th>Police drives</th><th>Other drives</th><th>Best</th></tr></thead><tbody>
    ${r.sightings.map(e=>`<tr><td class="mono">${esc(e.mac)}<div>${esc(e.ssid||"")}</div></td><td>${esc(e.vendor)}</td><td>${e.places}</td>
@@ -273,38 +275,38 @@ async fixed(){
   // quiet through another radio of the same router, listed near this spot (what the board does)
   const viaSib=e=>q.find(x=>x.mac!==e.mac&&sib(x.mac,e.mac)&&distM(x.lat,x.lon,e.lat,e.lon)<=300);
   const qb='style="padding:2px 8px;font-size:12px;cursor:pointer"';
-  $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 300 m) on different drives: most likely a router on a building,
-   not a vehicle. It needs the same spot on <b>3 drives</b> to count as stationary (2 = "watching"), and nothing within 500 m of a place you
-   marked police can be quieted (officers park in the same places). Nothing is silenced automatically. <b>Quiet</b> silences one only within 300 m of this spot, and only with a GPS fix,
+  $("#fixed").innerHTML=`<p class="msg">Things that alerted and were heard at the same spot (within 1,000 ft) on different drives: most likely a router on a building,
+   not a vehicle. It needs the same spot on <b>3 drives</b> to count as stationary (2 = "watching"), and nothing within a third of a mile of a place you
+   marked police can be quieted (officers park in the same places). Nothing is silenced automatically. <b>Quiet</b> silences one only within 1,000 ft of this spot, and only with a GPS fix,
    so if it is really in a vehicle it still alerts everywhere else. It stays in the logs either way. The board fetches the list the next time it arrives home
    (no rebuild).</p><div class="scroll"><table>
    <thead><tr><th>Device</th><th>Vendor</th><th>Drives</th><th>Spread</th><th></th><th></th><th></th></tr></thead><tbody id="fxb">
    ${f.map(e=>`<tr><td>${tier(e.tier)} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${esc(e.vendor)}</td>
-    <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${e.spread_m} m</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td>${e.drives.length} (${e.drives.join(", ")})</td><td>${dist(e.spread_m)}</td><td>${e.stationary?'<b>stationary</b>':e.watching?'<span class="msg">same spot</span>':'<span class="msg">moves</span>'}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td>${quiet.has(e.mac)?`<span class="t-QUIET">quiet</span> <button class="b" data-rm="${esc(e.mac)}" ${qb}>unquiet</button>`
       :auto.has(e.mac)?`<span class="t-QUIET" title="Quiets itself: see Automatic quiet below">auto-quiet</span> <button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button>`
       :kept.has(e.mac)?`<span class="msg">kept alerting</span> <button class="b" data-unkeep="${esc(e.mac)}" ${qb}>allow auto-quiet</button>`
       :viaSib(e)?`<span class="t-QUIET" title="Another radio of the same router is on the quiet list">quiet (via ${esc(viaSib(e).mac)})</span>`
       :e.at_police?`<span class="t-HIGH" title="Heard at a mark where you said police were there">police mark: can't quiet</span>`
-      :e.near_police_m!=null?`<span class="t-HIGH" title="Within ${e.near_police_m} m of a place you marked police: officers park in the same spots">near a police spot: can't quiet</span>`
+      :e.near_police_m!=null?`<span class="t-HIGH" title="Within ${dist(e.near_police_m)} of a place you marked police: officers park in the same spots">near a police spot: can't quiet</span>`
       :e.watching?`<span class="msg" title="Needs the same spot on 3 different drives before it counts as stationary">watching (${e.drives.length} of 3 drives)</span>`
       :e.stationary?`<button class="b" data-add="${esc(JSON.stringify({mac:e.mac,lat:e.lat,lon:e.lon,note:e.ssid||e.label||""}))}" ${qb}>quiet</button>`:""}</td></tr>`).join("")
     ||'<tr><td colspan="7" class="msg">Nothing has alerted in the same place on two drives yet.</td></tr>'}</tbody></table></div>
    <div class="card" style="margin-top:12px"><b>Moves around</b> <label class="msg"><input type="checkbox" id="mvall"> show all (not just police-type / alerted)</label>
-   <p class="msg">The opposite of the list above: devices heard at 3 or more places at least 500 m apart, so a vehicle, not a building.
-   <b>With you</b> = on one drive it was heard over a kilometre or more of your route, i.e. it travelled the same way you did for a while.
+   <p class="msg">The opposite of the list above: devices heard at 3 or more places at least a third of a mile apart, so a vehicle, not a building.
+   <b>With you</b> = on one drive it was heard over two-thirds of a mile or more of your route, i.e. it travelled the same way you did for a while.
    Police-type vendors and anything that alerted come first. Phones with changing addresses are left out. Review only: nothing changes on the board.</p>
    <div class="scroll"><table><thead><tr><th class="s">Device</th><th class="s">Vendor</th><th class="s">Places</th><th class="s">Drives</th><th class="s">With you</th><th class="s">Last heard</th><th></th></tr></thead>
    <tbody id="mvb"></tbody></table></div></div>
    <div class="card" style="margin-top:12px"><b>Automatic quiet</b> <span class="msg">(${aq.enabled?`${aq.auto.length} now`:"switched off on the server (AIRWATCH_AUTO_QUIET=0)"})</span>
    <p class="msg">MAYBE routers that quiet themselves, so you don't need the NOTHING button in the dark. All of these must hold: a generic router
-   (Cradlepoint, Sierra AirLink, Peplink - never Axon, Motorola Solutions, docks, ALPR or a police-type name); never POLICE; the same spot (within 300 m) on
+   (Cradlepoint, Sierra AirLink, Peplink - never Axon, Motorola Solutions, docks, ALPR or a police-type name); never POLICE; the same spot (within 1,000 ft) on
    3+ drives on 2+ different days; heard on 80% or more of the drives that passed that spot (a car that only sometimes parks there doesn't qualify); never at
-   or within 500 m of a place you marked police; never seen moving. Like the Quiet button it is silent only within 300 m of that spot and stays in the logs,
+   or within a third of a mile of a place you marked police; never seen moving. Like the Quiet button it is silent only within 1,000 ft of that spot and stays in the logs,
    and it drops off by itself if any of that changes. <b>keep alerting</b> stops it for one router.</p>
    ${aq.auto.length?`<div class="scroll"><table><thead><tr><th>Device</th><th>Drives</th><th>Days</th><th>Passes heard</th><th>Spread</th><th></th><th></th></tr></thead><tbody>
    ${aq.auto.map(e=>`<tr><td>${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.mac)}</div></td><td>${e.drives}</td><td>${e.days}</td>
-    <td>${Math.round(e.ratio*100)}% <span class="msg">of ${e.passed}</span></td><td>${e.spread_m} m</td><td>${mapLink(e.lat,e.lon)}</td>
+    <td>${Math.round(e.ratio*100)}% <span class="msg">of ${e.passed}</span></td><td>${dist(e.spread_m)}</td><td>${mapLink(e.lat,e.lon)}</td>
     <td><button class="b" data-keep="${esc(e.mac)}" ${qb}>keep alerting</button></td></tr>`).join("")}</tbody></table></div>`
    :'<p class="msg">Nothing qualifies right now.</p>'}
    ${aq.keep.length?`<p class="msg">Kept alerting: ${aq.keep.map(m=>`<span class="mono">${esc(m)}</span> <button class="b" data-unkeep="${esc(m)}" ${qb}>allow</button>`).join(" ")}</p>`:""}</div>
@@ -314,7 +316,7 @@ async fixed(){
   const drawMv=()=>{const all=$("#mvall").checked,rows=mv.filter(e=>all||e.alerted||e.hint);
    $("#mvb").innerHTML=rows.map(e=>`<tr><td>${e.alerted?tier(e.alerted):""} ${esc(e.label||"")} ${e.ssid?`"${esc(e.ssid)}"`:""}<div class="mono msg">${esc(e.radio)} ${esc(e.mac)}</div></td>
     <td class="${e.hint?"hint":""}">${esc(e.vendor)}</td><td>${e.places}</td><td>${e.drives.length} <span class="msg">(${e.drives.slice(-6).join(", ")})</span></td>
-    <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`drive ${w.drive}: ${w.km} km`).join("<br>"):'<span class="msg">no</span>'}</td>
+    <td data-v="${e.with_you.length?e.with_you[0].km:0}">${e.with_you.length?e.with_you.slice(0,3).map(w=>`drive ${w.drive}: ${(w.km/1.60934).toFixed(1)} mi`).join("<br>"):'<span class="msg">no</span>'}</td>
     <td data-v="${esc(e.last||"")}">${when(e.last)}</td><td>${mapLink(e.lat,e.lon)}</td></tr>`).join("")||'<tr><td colspan="7" class="msg">Nothing yet.</td></tr>'};
   $("#mvall").onchange=drawMv;drawMv();
   $("#fixed").onclick=async ev=>{const b=ev.target.closest("[data-add],[data-rm],[data-keep],[data-unkeep]");if(!b)return;b.disabled=true;

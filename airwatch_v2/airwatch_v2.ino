@@ -6746,8 +6746,12 @@ static void maintTick(uint32_t now) {
     // download) one weak reading must not count as seconds of being gone.
     const uint32_t step = std::min<uint32_t>(now - lastTick, 1000UL);
     lastTick = now;
-    // GPS says we are driving: leave at once, joined or still joining.
-    if (homeDriving(now)) {
+    // GPS says we are driving: leave at once, joined or still joining - but
+    // only without a known home spot. With one, distance decides (beyond
+    // HOME_AREA_OUT_M, below): rolling up the street or the driveway at 10+
+    // mph right after joining started used to count as driving away, reboot
+    // the board (HOLD=WEB on the screen) and lock it out until the car left.
+    if (homeDriving(now) && homeArea(now) == AREA_UNKNOWN) {
       Console.println(F("[HOME] GPS shows driving: back to listening"));
       maintExit("driving away", MAINT_EXIT_LEAVE);
     }

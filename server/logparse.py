@@ -98,11 +98,22 @@ def _float(v, default=None):
     return f if math.isfinite(f) else default
 
 
+_MAX_S = 10 ** 8             # over three years: no board stays powered that long
+
+
+def _count_s(v, per_s=1):
+    """A count since power-on or a length of time (seconds; per_s=1000 for
+    milliseconds), or None. A damaged line can run digits together into one no
+    date can hold, and every page that turned it into a time stopped on it."""
+    n = _int(v)
+    return n if n is not None and 0 <= n <= _MAX_S * per_s else None
+
+
 def _ms(v):
     """'1234ms' -> 1234"""
     if v is None:
         return None
-    return _int(str(v).rstrip("ms"))
+    return _count_s(str(v).rstrip("ms"), 1000)
 
 
 def _pos(lat, lon):
@@ -123,6 +134,23 @@ def _latlon(at):
     if not at or "," not in at:
         return None, None
     return _pos(*at.split(",", 1))
+
+
+_STAMP = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def stamp(v):
+    """The clock time a line carries ("2026-11-25T18:29:18Z"), None unless it is a
+    whole one. Full storage cuts a line anywhere, inside its time= too, and half a
+    time ("2026-12-25T15:3", "2") sorts among the whole ones and reads as some
+    other day. The line itself is kept as the board wrote it."""
+    if not v or not _STAMP.fullmatch(v):
+        return None
+    try:
+        datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:                  # the right shape, but no such day or hour (damaged)
+        return None
+    return v
 
 
 def _timeline(v):
@@ -166,8 +194,8 @@ def parse_marks(text):
             cur = {
                 "drive": _int(d.get("drive")), "mark": _int(d.get("n" if sample else "mark")),
                 "saw": "AUTO" if sample else d.get("saw"), "type": d.get("type"),
-                "uptime": _int(str(d.get("uptime", "")).rstrip("s")),
-                "heard": _int(d.get("heard")), "time": d.get("time"),
+                "uptime": _seconds(d.get("uptime")),
+                "heard": _int(d.get("heard")), "time": stamp(d.get("time")),
                 "lat": lat, "lon": lon, "mph": _speed(d),
                 "alerting": d.get("alerting"), "lead": d.get("lead") or d.get("last_lead"),
                 "last_alert": d.get("last_alert"), "followup_of": _int(d.get("followup_of")),
@@ -225,7 +253,7 @@ def _seconds(v):
     """'845s' -> 845"""
     if v is None:
         return None
-    return _int(str(v).rstrip("s"))
+    return _count_s(str(v).rstrip("s"))
 
 
 def parse_seen(text):
@@ -248,12 +276,9 @@ def parse_seen(text):
             d = kv(line)
             up = _seconds(d.get("uptime"))
             t0 = None
-            if d.get("time") and up is not None:
-                try:
-                    t = datetime.datetime.fromisoformat(d["time"].replace("Z", "+00:00"))
-                    t0 = t.timestamp() - up
-                except ValueError:
-                    t0 = None
+            tm = stamp(d.get("time"))
+            if tm and up is not None:
+                t0 = datetime.datetime.fromisoformat(tm.replace("Z", "+00:00")).timestamp() - up
             hdr = {"drive": _int(d.get("drive")), "t0": t0}
             if hdr["drive"] is None:       # a damaged header: its lines belong to no drive
                 hdr = None
@@ -300,9 +325,9 @@ def parse_alerts(text):
             continue
         lat, lon = _latlon(d.get("at"))
         out.append({
-            "drive": _int(d.get("drive")), "up": _int(d.get("up")), "time": d.get("time"),
+            "drive": _int(d.get("drive")), "up": _count_s(d.get("up")), "time": stamp(d.get("time")),
             "tier": d.get("tier"), "src": d.get("src"), "mac": (d.get("mac") or "").upper(),
-            "best": _int(d.get("best")), "ch": _int(d.get("ch")), "dur": _int(d.get("dur")),
+            "best": _int(d.get("best")), "ch": _int(d.get("ch")), "dur": _count_s(d.get("dur")),
             "seen": _int(d.get("seen")), "label": _label(d.get("label")), "ssid": d.get("ssid"),
             "lat": lat, "lon": lon, "mph": _speed(d),
             "muted": d.get("muted") == "yes", "ongoing": d.get("ongoing"), "ended": d.get("ended"),

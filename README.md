@@ -741,7 +741,7 @@ accepts the same commands.
 | `m` | mute / unmute |
 | `led` | LED colour test |
 | `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |
-| `ble coded on` / `ble coded off` | this board's own scan: also listen for BLE 5 long-range (Coded PHY) adverts. Off by default: listening to both radio modes takes time from regular Bluetooth and Wi-Fi. The Board tab's Capture health shows how many were heard |
+| `ble coded on` / `ble coded off` | this board's own scan: also listen for BLE 5 long-range (Coded PHY) adverts. Off by default: regular Bluetooth gets half its time (22 instead of 45 ms of every 120), and Wi-Fi about the same as before. The Board tab's Capture health shows how many were heard |
 | `drive` / `drive <number>` | show this drive's number, or set it (this drive becomes that number, the next one is one more). Normally not needed: on each arrival home the board asks the receiver for its last drive number and, if it is behind (a new board, or its storage was erased), carries on after it, so old and new drives are never mixed up. What the board wrote under the old number before that arrival is renumbered by the receiver as it is uploaded, so a new board's first drive need not start at home |
 | `home forget` | drop the learned home spot; the board learns it again where it is next parked beside your Wi-Fi. For a home that moved or a spot learned in the wrong place: more than 500 ft from the stored spot the board does not join your Wi-Fi, and beyond 1,000 ft it moves the spot by itself only after 5 minutes parked there with power on, which a car that cuts power at ignition-off never gets: there this command is the only way. The board says "parked ... m from the stored home spot" on its console (USB, or the page's console in road access); as it has not joined, the Home Wi-Fi log on the receiver shows that line only after the next join |
 | `bt coded on` / `bt coded off` | the Bluetooth board's long range (three-board build). **Off** by default: no known signature uses it, and with it on regular and long range get 50 of every 100 ms each, halving the time for regular Bluetooth. `link` shows whether it is running |
@@ -860,7 +860,7 @@ Three boards, one job each, managed as one device:
   shows `5 GHz ch 149`; logs keep the channel.
 - **The main board's own Bluetooth goes off** while the Bluetooth board is
   sending and says it is listening, so its Wi-Fi gets the radio all the time
-  (before, Bluetooth took 30 of every 120 ms). If the Bluetooth board stops
+  (otherwise Bluetooth takes 45 of every 120 ms). If the Bluetooth board stops
   (unplugged, crashed) or reports that its scan is not running, the main board
   scans Bluetooth itself again within 3 s.
 - **The Bluetooth board hears every kind of Bluetooth LE advert**: regular,
@@ -1053,7 +1053,7 @@ included, and a build without it stops with an error (it would miss BLE 5
 adverts). The board hears **extended adverts** (longer, newer-style Bluetooth messages) on the
 regular radio mode, at the same listening time as before. **Long range** (Coded
 PHY) is a switch, `ble coded on`, because listening to both modes splits the
-time between them (and on a single board, takes time from Wi-Fi). The
+Bluetooth time between them. The
 Bluetooth board of the three-board build listens to regular Bluetooth full time
 by default; `bt coded on` adds long range there too. Every mark records whether Bluetooth was running and how many
 BLE 5 adverts were heard; the Board tab's Capture health shows it (a red **OFF**

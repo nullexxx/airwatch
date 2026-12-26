@@ -919,6 +919,10 @@ struct BleEvent {
   uint8_t     serviceMask; // bitmask of matched bleServiceTargets
   uint8_t     nameMask;    // bitmask of matched bleNameTargets
   bool        soloCompany; // HIGH only because of a company ID: confirm with a 2nd advert
+  bool        isPublic;    // public (vendor-assigned) address, else random
+  uint8_t     advertTotal; // bytes the advert had (255 = that or more)
+  uint8_t     advertLen;   // bytes of it in advert[]
+  uint8_t     advert[KEPT_ADVERT_LEN];   // the advert itself, for the journal's adv=
   const char* label;
 };
 
@@ -1036,6 +1040,7 @@ struct Sighting {
   uint16_t    reasons;
   const char* label;
   uint8_t     labelRank;
+  const BleEvent* ble;     // the Bluetooth advert behind it, or nullptr (Wi-Fi)
 };
 
 struct TrackedDevice {
@@ -1106,6 +1111,10 @@ struct TrackedDevice {
 // review page can chart how the signal rose and fell.
 constexpr size_t TIMELINE_SECONDS = 180;
 int8_t* deviceTimeline = nullptr;       // DEVICE_CACHE_SIZE x TIMELINE_SECONDS (PSRAM when present)
+
+// The Bluetooth advert each tracked device alerted on, for the journal's adv=
+// (keepAdvert, airwatch_track.h). One per device slot, cleared with it.
+KeptAdvert* deviceAdvert = nullptr;     // DEVICE_CACHE_SIZE entries (PSRAM when present)
 
 struct Note {
   uint16_t freqHz;   // used only when BUZZER_IS_PASSIVE
@@ -2101,6 +2110,21 @@ static inline int8_t* timelineOf(const TrackedDevice& d) {
   return deviceTimeline + static_cast<size_t>(&d - deviceCache) * TIMELINE_SECONDS;
 }
 
+static inline KeptAdvert* advertOf(const TrackedDevice& d) {
+  return deviceAdvert ? deviceAdvert + (&d - deviceCache) : nullptr;
+}
+
+// " addr=random adv=0201..." : what the advert that matched said, byte for byte.
+// adv_len= only when it was longer than what is kept.
+static void printAdvert(Print& out, const TrackedDevice& d) {
+  const KeptAdvert* a = advertOf(d);
+  if (!a || !a->valid) return;
+  out.print(a->isPublic ? " addr=public" : " addr=random");
+  if (a->len) out.print(" adv=");
+  for (uint8_t i = 0; i < a->len; ++i) out.printf("%02X", a->data[i]);
+  if (a->total > a->len) out.printf(" adv_len=%u", static_cast<unsigned>(a->total));
+}
+
 static inline void timelineNote(const TrackedDevice& d, int8_t rssi, uint32_t now) {
   int8_t* t = timelineOf(d);
   if (!t || rssi >= 0) return;
@@ -2172,6 +2196,7 @@ static void startEncounter(TrackedDevice& d, const uint8_t mac[6], uint32_t now)
 #endif
   memset(&d, 0, sizeof(d));
   if (int8_t* t = timelineOf(d)) memset(t, 0, TIMELINE_SECONDS);
+  if (KeptAdvert* a = advertOf(d)) *a = KeptAdvert{};
   d.valid           = true;
   d.suppressed      = false;
   memcpy(d.mac, mac, 6);
@@ -2705,6 +2730,11 @@ static void noteSighting(const Sighting& s, uint32_t now) {
   ++sightingCount;
   if (d->sightings < 0xFFFF) ++d->sightings;
   d->reasonMask |= s.reasons;
+  if (s.ble) {
+    if (KeptAdvert* a = advertOf(*d))      // no reasons: a known unit's advert that matched nothing itself
+      keepAdvert(*a, s.ble->reasons ? s.ble->labelRank : 0, s.ble->isPublic, s.ble->advert, s.ble->advertLen,
+                 s.ble->advertTotal);
+  }
 
   // Quiet list (see quietSsidTargets). A HIGH signature always lifts the cap.
   if (s.tier >= TIER_HIGH) {
@@ -4697,6 +4727,7 @@ static void journalAlert(const TrackedDevice& d, uint32_t now, bool ongoing, con
   if (d.quietCap) w.print(d.quietFire ? " quiet=fire" : d.quietSite ? " quiet=site" : " quiet=router");   // why it was silent
   if (d.hushed)   w.print(" hushed=stopped");   // its beep was held back: stopped where it beeped already
   if (d.soundOff) w.print(" sound=off");        // ALERT_SOUND: this car does not sound alerts like it
+  printAdvert(w, d);                            // Bluetooth: the advert it matched on
   printTimeline(w, d);
   w.printf(" why=%s\n", why);
   w.flush();
@@ -5612,6 +5643,7 @@ static void evaluateBleEvent(const BleEvent& event, uint32_t now) {
   s.reasons   = event.reasons;
   s.label     = event.label;
   s.labelRank = event.labelRank;
+  s.ble       = &event;
   s.tier      = (event.category == CAT_HIGH_CONF) ? TIER_HIGH
               : (event.category == CAT_LOW_CONF)  ? TIER_LOW : TIER_ECHO;
   s.needsSecond = event.soloCompany;
@@ -5672,6 +5704,7 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
   ev.rssi      = rssiIn;
   ev.category  = CAT_MINOR;
   ev.prefixIdx = 0xFF;
+  ev.isPublic  = isPublic;
   bool matched = false;
 
   // For the mark log: first company ID / service UUID / name in this advert.
@@ -5854,6 +5887,10 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
     ev.labelRank = LABEL_RANK_KNOWN;
   }
   if (!matched) return;
+
+  ev.advertTotal = static_cast<uint8_t>(std::min<size_t>(total, 255));
+  ev.advertLen   = static_cast<uint8_t>(std::min(total, KEPT_ADVERT_LEN));
+  if (ev.advertLen) memcpy(ev.advert, payload, ev.advertLen);
 
   bump(bleMatches);
   // The same address saying the same thing again within BLE_COALESCE_MS, while
@@ -10498,6 +10535,9 @@ void setup() {
   // Signal timelines (optional: without them alerts are logged as before)
   if (psramFound()) deviceTimeline = static_cast<int8_t*>(ps_calloc(DEVICE_CACHE_SIZE, TIMELINE_SECONDS));
   if (!deviceTimeline) deviceTimeline = static_cast<int8_t*>(calloc(DEVICE_CACHE_SIZE, TIMELINE_SECONDS));
+  // The adverts Bluetooth alerts matched on (optional too)
+  if (psramFound()) deviceAdvert = static_cast<KeptAdvert*>(ps_calloc(DEVICE_CACHE_SIZE, sizeof(KeptAdvert)));
+  if (!deviceAdvert) deviceAdvert = static_cast<KeptAdvert*>(calloc(DEVICE_CACHE_SIZE, sizeof(KeptAdvert)));
   if (!recentTable || !recentIndex || !recentOrder) {
     fatalInitError("Recent table allocation failed");
   }

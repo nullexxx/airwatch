@@ -518,6 +518,55 @@ MS_DEVICE_TYPES = {1: "Xbox One", 6: "iPhone", 7: "iPad", 8: "Android", 9: "Wind
                    15: "Windows laptop", 16: "Windows tablet"}
 
 
+# Names of advert fields, for ble_says().
+_AD_NAMES = {0x01: "flags", 0x0A: "transmit power", 0x19: "appearance"}
+
+
+def _ascii(data):
+    """The text in some bytes when all of them are readable (4 or more), else ""."""
+    return bytes(data).decode("ascii") if len(data) >= 4 and all(0x20 <= x < 0x7F for x in data) else ""
+
+
+def ble_says(adv_hex, cid_name=lambda cid: "", svc_name=lambda uuid: ""):
+    """Every field of a raw advert in words, in its order: what a signal that was
+    heard only once can be judged by. An unreadable or cut-off rest is said too."""
+    def more(d):
+        text = _ascii(d)
+        return (d.hex().upper() or "none") + (f' ("{text}")' if text else "")
+
+    def named(code, name):
+        return f"{code} ({name})" if name else code
+
+    def uuid(d):                                 # as sent, the last byte first
+        if d[:12] == _BT_BASE and not d[14] and not d[15]:
+            return uuid(d[12:14])
+        h = bytes(d[::-1]).hex().upper()
+        if len(d) == 2:
+            return named(h, svc_name(h))
+        return named(f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}" if len(d) == 16 else h,
+                     f'"{_ascii(d[::-1])}"' if _ascii(d[::-1]) else "")
+
+    out, used = [], 0
+    for t, d in _ble_fields(adv_hex):
+        used += 2 + len(d)
+        size = {0x02: 2, 0x03: 2, 0x16: 2, 0x04: 4, 0x05: 4, 0x20: 4, 0x06: 16, 0x07: 16, 0x21: 16}.get(t)
+        if t == 0xFF and len(d) >= 2:
+            cid = f"{d[1]:02X}{d[0]:02X}"
+            out.append(f"maker {named(cid, cid_name(cid))}, data {more(d[2:])}")
+        elif t in (0x08, 0x09):
+            out.append('name "' + bytes(d).decode("utf-8", "replace") + '"')
+        elif t in (0x16, 0x20, 0x21) and len(d) >= size:
+            out.append(f"service {uuid(d[:size])}, data {more(d[size:])}")
+        elif size and t not in (0x16, 0x20, 0x21) and len(d) >= size:
+            out.append("offers service " + ", ".join(uuid(d[k:k + size]) for k in range(0, len(d) - size + 1, size)))
+        else:
+            out.append(f"{_AD_NAMES.get(t, f'field {t:02X}')} {d.hex().upper()}")
+    rest = (adv_hex or "")[used * 2:]
+    if rest.strip("0"):
+        out.append(f"unreadable rest {rest}")
+    return out
+
+
 def ble_ms_device(adv_hex):
     """What kind of device a Microsoft CDP beacon says it is ("Windows laptop"), or ""."""
     try:
@@ -1449,6 +1498,25 @@ class Store:
             v = (v + " · " if v and v != "(random)" else "") + kind
         return v
 
+    def _advert(self, raw):
+        """The Bluetooth advert an alert matched on, from its journal line (newer
+        firmware: addr= adv=): the address type, the raw bytes and what they say.
+        None on Wi-Fi alerts and older lines. Read from the line as stored, so
+        the index needs no new column."""
+        line = raw or ""
+        if " addr=" not in line:
+            return None
+        d = logparse.cut_fields(line)[0] if logparse.cut_short(line) else logparse.kv(line)
+        if d.get("src") != "BLE" and not d.get("adv"):
+            return None
+        adv = d.get("adv") or ""
+        if d.get("addr") not in ("public", "random"):
+            return None
+        out = {"addr": d["addr"], "hex": adv, "says": ble_says(adv, self.vendors.for_cid, self.vendors.for_svc)}
+        if d.get("adv_len"):
+            out["full_len"] = d["adv_len"]       # it was longer than the board keeps
+        return out
+
     def _marks(self, c, samples=False):
         """Marks in drive order. Background samples (saw=AUTO) only when asked."""
         saw = self._saw(c)
@@ -1864,7 +1932,7 @@ class Store:
                 # its new-alert beep was held back: stopped where it had beeped already (newer firmware)
                 r["hushed"] = bool(r["hushed"])
                 r["sound_off"] = bool(r["sound_off"])      # that car only sounds sure things
-                r.pop("raw", None)
+                r["advert"] = self._advert(r.pop("raw", None))
             freq = [dict(r) for r in c.execute(
                 "SELECT mac, MAX(label) AS label, MAX(ssid) AS ssid, COUNT(*) AS alerts, COUNT(DISTINCT drive) AS drives, "
                 f"MAX(time) AS last, MAX(best) AS best FROM alerts WHERE tier IN {BEEP_SQL} GROUP BY mac HAVING drives > 1 "
@@ -1969,7 +2037,7 @@ class Store:
                     r["m_saw"] = saw.get((r["m_drive"], r["m_mark"]), r["m_saw"])
                 heard.append(r)
         for a in alerts:
-            a.pop("raw", None)
+            a["advert"] = self._advert(a.pop("raw", None))
             a["hushed"], a["sound_off"] = bool(a["hushed"]), bool(a["sound_off"])
             a["vendor"] = self.vendor(mac)
         if alerts:

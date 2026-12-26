@@ -1170,6 +1170,22 @@ int main() {
     check(alerting(NEXT), true, "a fleet router not heard for an encounter gap silences nothing");
   }
 
+  {   // the advert a Bluetooth alert rests on (journal adv=)
+    uint8_t adv[100];
+    for (size_t i = 0; i < sizeof(adv); ++i) adv[i] = static_cast<uint8_t>(i + 1);
+    KeptAdvert k{};
+    keepAdvert(k, 0, true, adv, 0, 0);
+    check(k.valid && k.len == 0, true, "an empty advert is kept as an empty one");
+    keepAdvert(k, 2, false, adv, 31, 31);
+    check(k.len == 31 && !k.isPublic && memcmp(k.data, adv, 31) == 0, true, "a stronger signature replaces it");
+    keepAdvert(k, 2, true, adv + 5, 20, 20);
+    check(k.len == 31 && !k.isPublic && k.data[0] == 1, true, "an equal one does not: the first stays");
+    keepAdvert(k, 0, true, adv + 5, 20, 20);
+    check(k.len, 31, "... nor one that matched nothing itself");
+    keepAdvert(k, 6, false, adv, sizeof(adv), sizeof(adv));
+    check(k.len == KEPT_ADVERT_LEN && k.total == 100, true, "a long one is cut to what fits, and its length is kept");
+  }
+
   if (wrong) { std::printf("%d wrong\n", wrong); return 1; }
   std::puts("tracker rules and fleet neighbours: every case right");
   return 0;

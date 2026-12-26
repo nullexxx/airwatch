@@ -16,7 +16,7 @@ transmits.
 
 ## 1. Bluetooth board: `ble_scanner/`
 
-Alternates 30 s listening like the main board does today (30 ms of every
+Alternates 30 s listening like the main board does today (45 ms of every
 120 ms, the radio is shared with Wi-Fi) with 30 s listening full time, and
 after each pair prints how many more devices and adverts full time heard.
 
@@ -35,14 +35,13 @@ Look for lines like `full time heard 3.1x the devices`. Commands: `a` A/B
 test on/off, `c` long range on/off, `v` print each new device, `h` help.
 
 What it shares with the road firmware, and what it does not:
-- the listening times of both halves are the road firmware's (main board 30 of
-  120 ms, 45 with long range; Bluetooth board 100 of 100, 50 per radio mode
+- the listening times of both halves are the road firmware's (main board 45 of
+  120 ms, 22 per radio mode with long range; Bluetooth board 100 of 100, 50 per radio mode
   with long range), copied by hand at the top of the sketch;
-- `build_opt.h` is the Bluetooth board's (24 advert buffers) for both halves.
-  The main board has the library's 8, so where adverts are dense the "like
-  today" half hears a little more here than the main board does;
+- `build_opt.h` is the Bluetooth board's (24 advert buffers) for both halves;
+  the main board has the same number;
 - nothing else is on the radio here. On the main board Wi-Fi listens the rest
-  of the time and the channel changes every 250 ms; the "like today" figure is
+  of the time and the channel changes every 150 ms; the "like today" figure is
   the best the shared radio can do, not a measurement of the main board;
 - it counts adverts and addresses. It does not match signatures, and the road
   Bluetooth board's repeat filter and link are not in it.

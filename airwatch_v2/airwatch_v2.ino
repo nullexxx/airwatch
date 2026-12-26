@@ -522,10 +522,14 @@ constexpr uint16_t BLE_SCAN_INTERVAL_MS       = 120;
 // lower). To go back: 30 here, 250 in channelHopMs and dwellSharedMs.
 constexpr uint16_t BLE_SCAN_WINDOW_MS         = 45;
 // BLE 5 (always on, see build_opt.h): extended adverts are heard on the regular 1M radio mode
-// at the same timing. Long range (Coded PHY) is a switch ("ble coded on"):
-// scanning both modes splits the window (BLE_SCAN_WINDOW_CODED_MS) between
-// them - less time for regular Bluetooth.
-constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 45;
+// at the same timing. Long range (Coded PHY) is a switch ("ble coded on"): NimBLE
+// then gives each of the two radio modes this window, as on the Bluetooth board
+// (SCAN_WINDOW_BOTH_MS there), so it is half the regular one: about the same
+// Bluetooth time in all, and Wi-Fi keeps its share. At 45 each, up to 90 of
+// every 120 ms could go to Bluetooth. That it is per mode has not been measured
+// on a board; if the modes share one window instead, each gets about 11 ms.
+constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 22;
+static_assert(2 * BLE_SCAN_WINDOW_CODED_MS <= BLE_SCAN_WINDOW_MS, "long range must not take more time from Wi-Fi");
 constexpr uint32_t BLE_WATCHDOG_MS            = 5000;
 // Self-healing: if a radio delivers nothing at all for this long, re-arm it.
 // Total silence is normal on an empty road, and re-arming is harmless there.

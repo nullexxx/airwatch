@@ -35,6 +35,8 @@
  *                      thing; HEARTBEAT_MIN_TIER = TIER_LOW ticks for all)
  *                      heartbeat rate = proximity: ~2 s apart when weak,
  *                      ~4 per second when strong
+ *   three soft ticks   a known police spot is just ahead (a place, not a
+ *                      device: you marked police there on 3+ days)
  *   (silence)          nothing in range; it only beeps for a target
  *
  *   one LONG beep      mark saved: "I see police"      (tap the button)
@@ -322,6 +324,14 @@
 #define ENABLE_GPS             1
 
 #if ENABLE_BLE_SCAN
+  // Adverts wait in NimBLE's own buffers. The library has 8 and drops what does
+  // not fit without counting it (ble_drops= stays 0). build_opt.h asks for 24, as
+  // the Bluetooth board's does (airwatch_bt.ino says why not more).
+  #if !defined(MYNEWT_VAL_BLE_TRANSPORT_EVT_DISCARDABLE_COUNT)
+    #error "build_opt.h (next to this file) is out of date: it also sets NimBLE's advert buffers"
+  #elif MYNEWT_VAL_BLE_TRANSPORT_EVT_DISCARDABLE_COUNT > 24
+    #error "more than 24 advert buffers can fill NimBLE's event queue (32) and block the Bluetooth controller"
+  #endif
   #include <NimBLEDevice.h>
 #endif
 #if ENABLE_MARK_LOG
@@ -811,7 +821,7 @@ constexpr float  QUIET_RADIUS_M    = 300.0f;
 struct QuietRouter { uint8_t mac[6]; float lat; float lon; bool site; bool unit; bool spot; };
 // Known police spots (the server's "=spot" entries): where the owner saw
 // police on 3+ different days. Passing one shows "POLICE SPOT" and flashes the
-// LED yellow (no sound); while there, a MAYBE alert gets the POLICE sound.
+// LED yellow, with three soft ticks; while there, a MAYBE alert gets the POLICE sound.
 constexpr float    SPOT_NEAR_M    = 400.0f;   // ~1,300 ft: about 12 s of notice at 75 mph
 constexpr float    SPOT_LEAVE_M   = 600.0f;   // ...and re-armed past ~2,000 ft
 constexpr uint8_t  SPOT_FLASHES   = 3;
@@ -1172,6 +1182,7 @@ const Note JINGLE_NEW_LOW[]   = {{1600, 80, 60}, {2000, 80, 0}};
 const Note JINGLE_NEW_ECHO[]  = {{1000, 35, 0}};
 const Note JINGLE_BEAT_HIGH[] = {{2800, 30, 70}, {2800, 30, 0}};
 const Note JINGLE_BEAT_LOW[]  = {{1600, 30, 0}};
+const Note JINGLE_SPOT[]      = {{2600, 12, 70}, {2600, 12, 70}, {2600, 12, 0}};  // three soft ticks: known police spot ahead
 const Note JINGLE_MARK[]      = {{1200, 300, 0}};                  // one long beep: mark saved
 const Note JINGLE_MUTE[]      = {{3000, 60, 50}, {2400, 60, 50}, {1800, 140, 0}}; // falling: muted
 const Note JINGLE_UNMUTE[]    = {{1800, 60, 50}, {2400, 60, 50}, {3000, 140, 0}}; // rising: sound on
@@ -6467,7 +6478,9 @@ static void updateLed() {
 }
 
 // Known police spots: once per pass, "POLICE SPOT" on the screen and three
-// yellow flashes (unless an alert already has the LED). No sound.
+// yellow flashes (unless an alert already has the LED), with three soft ticks:
+// shorter than any alert's, at the lowest priority so they never cut one off.
+// Not on a car whose ALERT_SOUND limits what it sounds.
 static void spotTick(uint32_t now) {
   if (spotFlashing) {
     const uint32_t phase = (now - spotFlashStart) / SPOT_FLASH_MS;
@@ -6498,6 +6511,7 @@ static void spotTick(uint32_t now) {
     spotFlashing   = true;
     spotFlashStart = now;
     showNotice("POLICE SPOT", "seen here 3+ days", now);
+    if (ALERT_SOUND == 0) audioPlay(JINGLE_SPOT, sizeof(JINGLE_SPOT) / sizeof(Note), AUDIO_PRIO_BEAT, now);
     Console.printf("[SPOT] known police spot %.0f m ahead\n", static_cast<double>(best));
   } else if (atPoliceSpot && best > SPOT_LEAVE_M) {
     atPoliceSpot = false;

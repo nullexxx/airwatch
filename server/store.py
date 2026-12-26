@@ -2462,8 +2462,8 @@ class Store:
         """Known police spots: places (within radius_m, ~1,000 ft) where the
         owner pressed "police" on min_days or more different days (Eastern
         dates; several presses on one day count once). Unsure marks don't
-        count. The board shows them silently - "POLICE SPOT" and a yellow
-        flash - and while there gives a MAYBE alert the POLICE sound."""
+        count. The board shows "POLICE SPOT" with a yellow flash and three
+        soft ticks, and while there gives a MAYBE alert the POLICE sound."""
         with self.db() as c:
             marks = [m for m in self._marks(c) if m["saw_effective"] == "POLICE" and m["lat"] is not None]
         spots = []

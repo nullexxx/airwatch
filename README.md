@@ -327,6 +327,7 @@ page. To enable the web page, copy `airwatch_v2/secrets.example.h` to
 | short-short | new **MAYBE** target |
 | single tick | new **MINOR** target |
 | ticks while in range | POLICE heartbeat: faster = closer (MAYBE: only as a cruiser cluster) |
+| three soft ticks | a known police spot is just ahead (a place you marked on 3 or more days, not a device; silent with `ALERT_SOUND` 1 or 2) |
 | one long beep | mark saved: police are there |
 | two long beeps | mark saved: nothing is there |
 | three falling / rising beeps | muted / sound back on |

@@ -647,7 +647,7 @@ async fixed(){
    <div class="card"><b>Known police spots</b> <span class="msg">(${(aq.spots||[]).length} now)</span>
    ${help(`Places (within 1,000 ft) where you pressed "police" on <b>3 or more different days</b> - a spot where officers often sit, like a
    radar spot on the highway, even when they transmit nothing the board can hear. Passing one, the screen shows <b>POLICE SPOT</b> and the LED
-   flashes yellow three times, with no sound. While you are there, a MAYBE alert gets the POLICE sound. Unsure marks don't count; marking
+   flashes yellow three times, with three soft ticks (none on a car set to sound fewer alerts). While you are there, a MAYBE alert gets the POLICE sound. Unsure marks don't count; marking
    presses there Unsure removes a spot.`)}
    ${(aq.spots||[]).length?`<div class="scroll"><table><thead><tr><th>Days</th><th>Presses</th><th>Drives</th><th></th></tr></thead><tbody>
    ${aq.spots.map(e=>`<tr><td>${e.days.length} <span class="msg">(${e.days.map(named).join(", ")})</span></td><td>${e.presses}</td><td>${e.drives.map(DNum).join(", ")}</td><td>${mapLink(e.lat,e.lon)}</td></tr>`).join("")}</tbody></table></div>`

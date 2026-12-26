@@ -37,6 +37,14 @@ jobs:
         run: |
           python -m py_compile *.py ../mcp/airwatch_mcp.py
           python test_smoke.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Open the review page in a browser (made-up data, phone and desktop sizes)
+        run: |
+          npm install --prefix /tmp/aw --no-audit --no-fund playwright@1.63.0 leaflet@1.9.4
+          npx --prefix /tmp/aw playwright install --with-deps --only-shell chromium
+          NODE_PATH=/tmp/aw/node_modules node server/page_browser_test.js
 
   build:
     needs: test

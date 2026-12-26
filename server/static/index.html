@@ -40,6 +40,7 @@ th{color:var(--mute);font-weight:500;font-size:12px}tr.click{cursor:pointer}tr.c
 .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
 .stat b{display:block;font-size:20px}.stat span{color:var(--mute);font-size:12px}
 input[type=search],select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;width:100%;max-width:420px}
+input:not([type]){background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font:inherit}
 .btn{background:var(--acc);color:#000;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
 button.b{padding:2px 9px;font-size:12px;cursor:pointer;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
 .detail td{background:#12161b}.hint{color:var(--hit);font-weight:600}
@@ -61,8 +62,9 @@ svg.tl{display:block}svg.tl .ax{stroke:var(--line)}svg.tl text{fill:var(--mute);
  table.st,table.st tbody,table.st tr,table.st td{display:block;width:100%}
  table.st tr{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;padding:6px 10px;background:var(--card)}
  table.st td{border:0;padding:2px 0}
- table.st td[data-l]:not([data-l=""]){position:relative;padding-left:92px;min-height:20px}
- table.st td[data-l]:not([data-l=""])::before{content:attr(data-l);position:absolute;left:0;top:4px;width:84px;color:var(--mute);font-size:11px;line-height:1.2}
+ /* the label floats in the cell's left padding: a long one makes its cell taller instead of running into the next */
+ table.st td[data-l]:not([data-l=""]){display:flow-root;padding-left:92px;min-height:20px}
+ table.st td[data-l]:not([data-l=""])::before{content:attr(data-l);float:left;margin:2px 0 0 -92px;width:84px;color:var(--mute);font-size:11px;line-height:1.2}
  .need{flex-wrap:wrap}.need a.go{flex-basis:100%;padding-left:28px}
  .legend{font-size:12px}
  table.st tr.detail{padding:6px}table.st tr.detail td::before{display:none}
@@ -174,12 +176,16 @@ $("#main").innerHTML=TABS.map(t=>`<section id="t-${t.id}">${t.views.length>1?`<d
  ${t.views.map(([v])=>v==="allmap"?`<div class="leaf" id="allmap"><div class="card"><div class="legend" id="legend"></div></div><div id="map"></div></div>`:`<div class="leaf" id="${v}"></div>`).join("")}</section>`).join("");
 const lastView={};   // per tab: the view last shown
 let current="home",driveOpen=null;
+// On a phone the rows of tabs are wider than the screen: bring the open one into sight (its row only, never the page).
+const showTab=b=>{const p=b.parentElement,r=b.getBoundingClientRect(),q=p.getBoundingClientRect();
+  if(r.left<q.left||r.right>q.right)p.scrollLeft+=(r.left+r.right-q.left-q.right)/2};
 function show(view,arg){
   const tab=VIEW_TAB[view]||"home";view=VIEW_TAB[view]?view:"home";current=view;lastView[tab]=view;
   document.querySelectorAll("main>section").forEach(s=>s.classList.toggle("on",s.id==="t-"+tab));
   document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===tab));
   document.querySelectorAll(`#t-${tab} .subnav button`).forEach(b=>b.classList.toggle("on",b.dataset.v===view));
   document.querySelectorAll(`#t-${tab} .leaf`).forEach(l=>l.classList.toggle("on",l.id===view));
+  document.querySelectorAll(`#nav button.on,#t-${tab} .subnav button.on`).forEach(showTab);
   const hash=view+(arg!=null?"/"+arg:"");if(location.hash.slice(1)!==hash)history.replaceState(null,"","#"+hash);
   if(view==="drives"){driveView(arg);return}
   if(!loaded[view]){loaded[view]=true;(LOADERS[view]||(()=>Promise.resolve()))().then(()=>applySearch()).catch(e=>{$("#"+view).innerHTML=`<p class="msg">${esc(e.message)}</p>`})}
@@ -203,7 +209,7 @@ $("#gq").addEventListener("input",applySearch);
 // ---- phone layout: label every table cell with its column name ----
 function stackify(root){root.querySelectorAll("table").forEach(t=>{const hs=t.tHead?[...t.tHead.rows[0].cells].map(c=>c.textContent.replace(/[↕↑↓]/g,"").trim()):null;
   if(!hs)return;t.classList.add("st");[...t.tBodies].forEach(tb=>[...tb.rows].forEach(r=>{if(r.classList.contains("detail"))return;
-   [...r.cells].forEach((c,i)=>{if(!c.hasAttribute("data-l"))c.setAttribute("data-l",hs[i]||"")})}))})}
+   [...r.cells].forEach((c,i)=>{if(!c.hasAttribute("data-l"))c.setAttribute("data-l",c.colSpan>1?"":hs[i]||"")})}))})}
 let stackQueued=false;new MutationObserver(()=>{if(stackQueued)return;stackQueued=true;requestAnimationFrame(()=>{stackQueued=false;stackify($("#main"))})})
  .observe($("#main"),{childList:true,subtree:true});
 
@@ -245,7 +251,7 @@ function journalRow(a,i){return `<tr class="click" data-i="${i}"><td data-v="${e
   <td>${tier(a.tier)} ${esc(a.label||"")} ${a.ssid?`"${esc(a.ssid)}"`:""}${asked(a)}
   <div class="mac">${esc(a.src)} ${esc(a.mac)} · ${vend(a.vendor)}${a.ongoing?" · cut short":""}${a.ended?" · ended: "+esc(a.ended):""}${a.sound_off?' · <span title="This car is set to sound only some alerts: POLICE alerts, or only known police units (ALERT_SOUND in its car file)">no sound (this car\'s setting)</span>':""}${a.hushed?' · <span title="You were stopped, and it had already beeped within 1,000 ft of here in the last 15 minutes: logged and shown, no beep">no beep (stopped, beeped here already)</span>':""}</div>${summaryLine(a)}${a.cluster?'<span class="tag" style="background:var(--low)" title="Heard together with other police-type gear">cluster</span>':""}</td>
   <td>${a.best??""}</td><td>${spark(a.tl)||'<span class="msg">—</span>'}</td><td data-v="${a.dur??""}">${a.dur!=null?a.dur+" s":""}</td><td>${a.mph!=null?Math.round(a.mph)+" mph":""}</td><td data-v="${a.moved??""}">${a.moved!=null?dist(a.moved):""}</td><td>${mapLink(a.lat,a.lon)}</td></tr>`}
-function alertDetail(a){return `${a.tl?spark(a.tl,620,150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
+function alertDetail(a){return `${a.tl?spark(a.tl,Math.min(620,innerWidth-70),150,true)+`<p class="msg">Strongest signal in each second from ${clock(a.time)}. A single rise and fall = something you drove past;
    a long flat line = something moving with you; a short sharp spike = something passing the other way.</p>`:'<p class="msg">No signal timeline (logged before the board recorded them).</p>'}
    ${a.from_lat!=null?`<p class="msg">First heard ${mapLink(a.from_lat,a.from_lon)}, strongest ${mapLink(a.lat,a.lon)}, last heard ${mapLink(a.to_lat,a.to_lon)}.</p>`:""}
    ${a.lat!=null&&a.tier!=="HIGH"?`<p><button class="b" data-qhere="${esc(JSON.stringify({mac:a.mac,lat:a.lat,lon:a.lon,note:a.ssid||a.label||""}))}">quiet it here</button>

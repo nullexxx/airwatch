@@ -51,9 +51,10 @@ services:
       - ./data:/data
       # - airwatch-db:/db
 
-  # Automatic firmware updates: builds each new firmware commit from GitHub
-  # with your secrets.h and leaves the newest build in ./data/firmware. The
-  # board installs it from the receiver the next time it gets home.
+  # Automatic firmware updates: builds each new firmware commit on the
+  # release branch with your secrets.h and leaves the newest build in
+  # ./data/firmware. The board installs it from the receiver the next time it
+  # gets home.
   # Delete this service to turn automatic updates off.
   airwatch-builder:
     # Built by GitHub Actions from builder/. To build it yourself instead,
@@ -75,7 +76,7 @@ services:
       AIRWATCH_INTERVAL_MIN: "30"          # how often to look for new commits
       # AIRWATCH_BT_CHIP: "c3"             # Bluetooth board: s3 / c3 / c6 (default: what the main board reports)
       # AIRWATCH_REPO: "https://github.com/nullexxx/airwatch.git"
-      # AIRWATCH_BRANCH: "main"
+      # AIRWATCH_BRANCH: "release"         # "main" = every merge goes to the car, tested or not
     volumes:
       # Must be the SAME folder as the receiver's /data above, or the
       # receiver never sees the builds.

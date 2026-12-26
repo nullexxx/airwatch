@@ -1056,7 +1056,8 @@ means Bluetooth failed to start).
 Add the `airwatch-builder` service (it is already in
 `server/docker-compose.yml`) and the board keeps itself up to date:
 
-1. Every 30 minutes the builder checks this GitHub repository. When the
+1. Every 30 minutes the builder checks the `release` branch of this GitHub
+   repository (not `main`: see "Releasing firmware" below). When the
    firmware (`airwatch_v2/`) has changed, it builds it on your server. Changes
    to your `secrets.h` are picked up within a minute. The three-board build's
    helpers (`airwatch_bt/`, `airwatch_c5/`) are built the same way, each on
@@ -1108,6 +1109,22 @@ The build name is the commit of the last firmware change plus 4 characters
 from `secrets.h`, e.g. `2ae04f6.9c1d`. The Status tab on the board, the boot
 log and the review page Board tab all show it. A commit that only changes the
 server doesn't cause an update.
+
+**Releasing firmware.** A merge to `main` does not reach any board. Once it has
+run on a bench board, move `release` up to it, and the builder picks it up at
+its next check:
+
+```bash
+git fetch origin
+git push origin <tested commit>:refs/heads/release
+```
+
+Git refuses this if it would take `release` backwards; to withdraw a release,
+revert it on `main` and release that. While the branch is missing (a fork needs
+its own) the Board tab shows the builder's error, and the builds already made
+stay on offer. Only the firmware follows `release`: the receiver and builder
+images are still made from `main`. `AIRWATCH_BRANCH` in the builder's settings
+picks another branch.
 
 **Set up once:**
 - Put your `secrets.h` (the same file you flash with, including `UPLOAD_URL`

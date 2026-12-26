@@ -2,7 +2,8 @@
 """AirWatch firmware builder.
 
 Every AIRWATCH_INTERVAL_MIN minutes (and at start-up) it fetches the public
-repository and builds the firmware when either the firmware folder
+repository's release branch (not main: a merge there reaches no board until
+release is moved to it) and builds the firmware when either the firmware folder
 (airwatch_v2/) or your secrets.h has changed since the last build. The result
 replaces <data>/firmware/current.bin + current.json: only the newest build is
 kept. The receiver serves it at /firmware and the board installs it the next
@@ -41,7 +42,7 @@ each board only its own car's build. secrets.h alone is the first car
 
 Settings (environment):
   AIRWATCH_REPO          default https://github.com/nullexxx/airwatch.git
-  AIRWATCH_BRANCH        default main
+  AIRWATCH_BRANCH        default release
   AIRWATCH_INTERVAL_MIN  default 30
   AIRWATCH_SECRETS       default /secrets/secrets.h
   AIRWATCH_DATA          default /data
@@ -59,7 +60,7 @@ import subprocess
 import time
 
 REPO = os.environ.get("AIRWATCH_REPO", "https://github.com/nullexxx/airwatch.git")
-BRANCH = os.environ.get("AIRWATCH_BRANCH", "main")
+BRANCH = os.environ.get("AIRWATCH_BRANCH", "release")
 INTERVAL = max(5, int(os.environ.get("AIRWATCH_INTERVAL_MIN", "30"))) * 60
 SECRETS = os.environ.get("AIRWATCH_SECRETS", "/secrets/secrets.h")
 CARS = os.environ.get("AIRWATCH_CARS", "/secrets/cars")

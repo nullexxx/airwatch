@@ -419,10 +419,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     # lock file stays behind, and every later check failed on it, so no firmware was built
     # again until the container was recreated. A clone that cannot be updated is thrown
     # away, and the next check makes a new one. (Real git, on a repository of its own.)
+    # And it follows the release branch: what is only on main is not built.
     import subprocess as _gsp
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as _w:
         _keep = {k: getattr(_bld, k) for k in ("SRC", "REPO", "BRANCH")}
-        _bld.REPO, _bld.SRC, _bld.BRANCH = os.path.join(_w, "repo"), os.path.join(_w, "src"), "main"
+        assert _bld.BRANCH == os.environ.get("AIRWATCH_BRANCH", "release")
+        _bld.REPO, _bld.SRC, _bld.BRANCH = os.path.join(_w, "repo"), os.path.join(_w, "src"), "release"
         def _git(*a):
             _gsp.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                       "-c", "commit.gpgsign=false") + a, cwd=_bld.REPO, check=True, capture_output=True)
@@ -439,9 +441,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             _git("init", "-q")
             _git("symbolic-ref", "HEAD", "refs/heads/main")
             _push("one")
+            try:
+                _bld.update_source()
+                raise AssertionError("built without a release branch")
+            except RuntimeError as e:                   # not there yet: an error that names it
+                assert "release" in str(e), e
+            _git("branch", "release")
             _bld.update_source()
             assert _have() == "one"
             _push("two")
+            _bld.update_source()
+            assert _have() == "one"                     # merged, not released
+            _git("branch", "-f", "release", "main")
             open(os.path.join(_bld.SRC, ".git", "index.lock"), "w").close()
             try:
                 _bld.update_source()

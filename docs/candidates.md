@@ -36,7 +36,7 @@ highway speed), weighted by where routers sit on the owner's drives (88% on
 | Three-board, now (14 stops x 150 ms) | 0.91 | 0.98 | 1.00 | 0.87 |
 | Same stops x 130 ms | 0.91 | 0.98 | 1.00 | 0.87 |
 | 1 / 6 / 11 only x 150 ms | 0.91 | 0.96 | 0.98 | 0.49 |
-| One-board, now (14 stops x 250 ms, Bluetooth sharing) | 0.80 | 0.94 | 0.99 | 0.66 |
+| One-board, before Dec 26 (14 stops x 250 ms, Bluetooth 30 of 120 ms) | 0.80 | 0.94 | 0.99 | 0.66 |
 | One-board, 14 stops x 150 ms | 0.82 | 0.96 | 0.99 | 0.75 |
 | One-board, 1 / 6 / 11 only x 150 ms | 0.85 | 0.94 | 0.97 | 0.39 |
 
@@ -45,3 +45,18 @@ and dropping 3 / 9 halves the odds for routers there. The channel sweep is
 not what misses police at highway speed: most misses had nothing police-type
 heard at all (5 GHz-only routers on a one-board car, range, devices that
 match no signature). No plan change.
+
+### One-board Bluetooth time (Dec 26, 2026)
+
+A board without the Bluetooth helper now listens to Bluetooth 45 ms of every
+120 (was 30) with 150 ms Wi-Fi stops (was 250). Same model, heard at least once:
+
+| | before | now |
+|---|---|---|
+| Bluetooth advertiser once a second, 2 s / 5 s | 0.45 / 0.88 | 0.67 / 0.97 |
+| Router on 1 / 6 / 11, 1 s / 2 s | 0.84 / 0.97 | 0.78 / 0.97 |
+| Router on 4 or 8, 5 s | 0.87 | 0.78 |
+| Router on 6 / 11 while a lead on channel 1 is tracked (up to 10 s), 2 s | 0.95 | 0.83 |
+
+How often Axon gear advertises is not known, so whether this finds more police
+has to come from drives.

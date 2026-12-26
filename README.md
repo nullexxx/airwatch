@@ -737,7 +737,7 @@ accepts the same commands.
 | `r` | restart and crash history |
 | `s` / `d` | per-signature hit counters / tracked devices |
 | `t` | toggle performance telemetry (includes GPS) |
-| `0` `1` `2` `3` | channel dwell: 150 (experimental) / 250 / 500 / 1000 ms |
+| `0` `1` `2` `3` | channel dwell: 150 (default) / 250 / 500 / 1000 ms |
 | `m` | mute / unmute |
 | `led` | LED colour test |
 | `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |

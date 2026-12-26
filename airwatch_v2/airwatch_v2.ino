@@ -201,7 +201,7 @@
  *   ERASE       erase the mark log (all caps)
  *   s           per-signature hit counters      d   dump tracked devices
  *   t           turn the 2-second performance telemetry on / off (off at boot)
- *   0/1/2/3     channel dwell 150 (experimental) / 250 / 500 / 1000 ms
+ *   0/1/2/3     channel dwell 150 (default) / 250 / 500 / 1000 ms
  *   w / x       enter / leave home maintenance mode now (for testing)
  *   a           start road access (own Wi-Fi network) now
  *   m           mute / unmute alert sounds
@@ -515,11 +515,16 @@ constexpr size_t NUM_SCAN_CHANNELS = sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNEL
 // BLE passive scan duty: listen WINDOW out of every INTERVAL. The rest of
 // the airtime stays with the Wi-Fi sniffer (one shared 2.4 GHz radio).
 constexpr uint16_t BLE_SCAN_INTERVAL_MS       = 120;
-constexpr uint16_t BLE_SCAN_WINDOW_MS         = 30;
+// 45 (was 30, Dec 2026), together with 150 ms Wi-Fi stops (channelHopMs): for a
+// board without the Bluetooth helper. In tools/sched_sim.py's model a once-a-
+// second advertiser is heard within 2 s two times in three instead of under
+// half, and 1 / 6 / 11 stay within a point or so at 2 s (at 1 s about 6 points
+// lower). To go back: 30 here, 250 in channelHopMs and dwellSharedMs.
+constexpr uint16_t BLE_SCAN_WINDOW_MS         = 45;
 // BLE 5 (always on, see build_opt.h): extended adverts are heard on the regular 1M radio mode
 // at the same timing. Long range (Coded PHY) is a switch ("ble coded on"):
-// scanning both modes splits the window between them, so it widens to
-// BLE_SCAN_WINDOW_CODED_MS - less time for regular Bluetooth and Wi-Fi.
+// scanning both modes splits the window (BLE_SCAN_WINDOW_CODED_MS) between
+// them - less time for regular Bluetooth.
 constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 45;
 constexpr uint32_t BLE_WATCHDOG_MS            = 5000;
 // Self-healing: if a radio delivers nothing at all for this long, re-arm it.
@@ -1355,14 +1360,15 @@ uint32_t bleServiceTargetHits[NUM_BLE_SERVICE_TARGETS] = {0};
 uint32_t bleNameTargetHits[NUM_BLE_NAME_TARGETS]       = {0};
 uint32_t suppressedDevicesTotal                        = 0;
 
-uint32_t channelHopMs              = 250;
+uint32_t channelHopMs              = 150;   // was 250 until Dec 2026 (see BLE_SCAN_WINDOW_MS)
 // While the Bluetooth board covers Bluetooth, this board's own scan is off and
 // its Wi-Fi has the radio all the time: a shorter stop sweeps 2.4 GHz faster.
 // 1, 6 and 11 are still heard on every 2 s pass (tools/sched_sim.py, the
-// "2.4GHz BT board" cases); 3 and 9 go from ~0.75 to ~0.87. Back to
-// channelHopMs when it stops covering. A dwell set by hand (0-3) stays.
+// "2.4GHz BT board" cases); 3 and 9 go from ~0.75 to ~0.87. The shared dwell
+// is as short now, and separate so that either can change alone: back to
+// dwellSharedMs when it stops covering. A dwell set by hand (0-3) stays.
 constexpr uint32_t DWELL_BT_BOARD_MS = 150;
-uint32_t dwellSharedMs             = 250;   // the dwell with this board's own Bluetooth scanning
+uint32_t dwellSharedMs             = 150;   // the dwell with this board's own Bluetooth scanning
 bool     dwellByHand               = false;
 
 // Counters written from the Wi-Fi / BLE tasks, read from loop(). They are
@@ -6994,7 +7000,7 @@ static void printTrackedDevices(uint32_t now) {
 static void runCommand(const char* cmd, bool fromWeb) {
   if (fromWeb) Console.printf("> %s\n", cmd);
   if (strcmp(cmd, "0") == 0) {
-    channelHopMs = dwellSharedMs = 150; dwellByHand = true; Console.println(F("[CONF] Dwell: 150 ms (experimental: faster sweep, fewer beacons per stop)"));
+    channelHopMs = dwellSharedMs = 150; dwellByHand = true; Console.println(F("[CONF] Dwell: 150 ms"));
   } else if (strcmp(cmd, "1") == 0) {
     channelHopMs = dwellSharedMs = 250; dwellByHand = true; Console.println(F("[CONF] Dwell: 250 ms"));
   } else if (strcmp(cmd, "2") == 0) {

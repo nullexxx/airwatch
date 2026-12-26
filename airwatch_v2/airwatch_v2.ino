@@ -25,7 +25,8 @@
  *   short-short        once at power-on: buzzer works, monitor is running
  *   short-short-LONG   new HIGH target  (police-specific signature, direct)
  *   short-short        new LOW target   (broad vendor / in-vehicle router /
- *                                        traffic addressed to a HIGH prefix)
+ *                                        traffic addressed to a HIGH prefix;
+ *                                        sent straight to an Axon: HIGH)
  *   single tick        new ECHO / MINOR target (traffic addressed to a LOW
  *                      prefix, or a drone: Remote ID broadcast or Skydio)
  *   tick-tick ...      heartbeat while a HIGH target is in range
@@ -5188,8 +5189,10 @@ static inline void considerLabel(Sighting& s, const char* label, uint8_t rank) {
 
 // The target's address appeared as a receiver / BSSID / WDS source: something
 // nearby is talking to it even though we did not hear it transmit.
+// receiver: the frame was sent to it over the air (address 1), not only
+// through a router on its behalf (addresses 3 and 4).
 static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
-                       const HeaderEvent& event, uint32_t now) {
+                       const HeaderEvent& event, uint32_t now, bool receiver) {
   Sighting s{};
   memcpy(s.mac, mac, 6);
   s.src     = SRC_WIFI;
@@ -5198,15 +5201,17 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
   s.rssi    = event.rssi;
   s.channel = event.channel;
   s.reasons = REASON_ECHO;
+  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
   if (prefixMatch->category == CAT_HIGH_CONF) {
-    s.tier     = TIER_LOW;     // traffic addressed to a police-specific device
+    // Traffic addressed to a police-specific device: MAYBE. Sent straight to an
+    // Axon: POLICE (echoIsPolice, airwatch_sigs.h), unless it is quieted here.
+    s.tier     = (!s.quiet && echoIsPolice(mac, receiver)) ? TIER_HIGH : TIER_LOW;
     s.reasons |= REASON_PREFIX_HIGH;
   } else {
     s.tier     = TIER_ECHO;
     s.reasons |= REASON_PREFIX_LOW;
   }
   if (event.frameType == WIFI_PKT_DATA) s.reasons |= REASON_DATA_FRAME;
-  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
   s.fire  = prefixMatch->category != CAT_HIGH_CONF && fireAsks(fireAskers, FIRE_ASKERS, mac);
   considerLabel(s, prefixMatch->label, LABEL_RANK_ECHO);
   if (isKnownUnit(mac)) {             // confirmed before: POLICE wherever it is heard, as an echo too
@@ -5539,20 +5544,20 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
 
   // --- Target addresses that appear as receiver / BSSID / WDS source. ---
   if (prefixMatch1 && !macMatches(event.addr1, event.addr2)) {
-    reportEcho(event.addr1, prefixMatch1, event, now);
+    reportEcho(event.addr1, prefixMatch1, event, now, true);
   }
 
   if (prefixMatch3 &&
       !macMatches(event.addr3, event.addr2) &&
       !macMatches(event.addr3, event.addr1)) {
-    reportEcho(event.addr3, prefixMatch3, event, now);
+    reportEcho(event.addr3, prefixMatch3, event, now, false);
   }
 
   if (prefixMatch4 &&
       !macMatches(event.addr4, event.addr2) &&
       !macMatches(event.addr4, event.addr1) &&
       !macMatches(event.addr4, event.addr3)) {
-    reportEcho(event.addr4, prefixMatch4, event, now);
+    reportEcho(event.addr4, prefixMatch4, event, now, false);
   }
 }
 

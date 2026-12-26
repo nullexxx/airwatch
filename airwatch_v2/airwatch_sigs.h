@@ -290,6 +290,19 @@ static inline const MacPrefixTarget* matchEligiblePrefixMac(const uint8_t mac[6]
   return matchPrefix(macToUint64(mac), matchedIndex);
 }
 
+// The board heard a frame addressed to this device, not the device. Is that
+// POLICE by itself? Only for an Axon address (00:25:DF), and only as the
+// frame's receiver over the air: whoever sent it had the Axon in radio range,
+// as a router answering its search does. As the far end of traffic through a
+// router (receiver = false) it may be a dock on a cable somewhere: MAYBE, like
+// every other police maker's. The Axon can be farther off than the signal
+// suggests, since the signal is the router's. Before Dec 2026 all were MAYBE:
+// 7 alerts on 6 drives, and on drive 173 the same unit was heard directly over
+// Bluetooth at the same spot a minute earlier.
+static inline bool echoIsPolice(const uint8_t mac[6], bool receiver) {
+  return receiver && mac && mac[0] == 0x00 && mac[1] == 0x25 && mac[2] == 0xDF;
+}
+
 // A router's extra networks (VAPs) are often sent from a derived address:
 // its own with the locally-administered bit set in the first byte (and
 // sometimes a counter), e.g. Cradlepoint 00:30:44:.. -> 02:/06:30:44:..

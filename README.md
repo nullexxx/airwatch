@@ -662,6 +662,10 @@ How to read a mark:
 - `ended=fleet` means it was silenced mid-alert as a Fire/EMS router.
 - `quiet=` says why an alert was logged as QUIET, never heard: `router` or `site` (on the
   quiet list at that spot), or `fire` (the device searches for a fire department's network).
+- `addr=` and `adv=` (Bluetooth alerts) are the address type and the raw advert that matched,
+  byte for byte, so a device heard only once can still be judged afterwards. If several matched,
+  it is the first one with the strongest signature. `adv_len=` appears when the advert was longer than the
+  64 bytes kept. The review page spells the fields out when you open the alert.
 - `tl=` is its strongest signal in each second of the encounter, up to 3 minutes
   (empty = not heard that second). `from=` and `to=` are where it was first and
   last heard. The review page charts these: a single rise and fall is something

@@ -70,6 +70,18 @@ assert ble_ms_device("1EFF060001092022CA6284D71E7551406B19969E92FE0902AD6FC005F5
 assert ble_ms_device("02010603FF060003") == ""            # not a CDP beacon (Swift Pair scenario)
 assert ble_ms_device("0201060303FDFE07FF4C0012020003") == "" and ble_ms_device("zz") == ""
 
+# what an advert says, field by field: real ones, from drives 173 and 271
+from store import ble_says
+assert ble_says("020106122145434956454443574253554E414A584101") == [
+    "flags 06", 'service 41584A41-4E55-5342-5743-444556494345 ("AXJANUSBWCDEVICE"), data 01']
+assert ble_says("1E1681FC80AFB94E0D692214514AA3487BAD2C8B077F5DC042226F8C1E1205", svc_name=lambda u: {"FC81": "Axon"}.get(u, "")) == [
+    "service FC81 (Axon), data 80AFB94E0D692214514AA3487BAD2C8B077F5DC042226F8C1E1205"]
+assert ble_says("0201060EFF4D0301024158303132333435", lambda c: {"034D": "TASER"}.get(c, ""))[1:] == [
+    "unreadable rest 0EFF4D0301024158303132333435"]              # its length says one byte more than there is
+assert ble_says("07FF4D0341583031" + "03094158") == ['maker 034D, data 41583031 ("AX01")', 'name "AX"']
+assert ble_says("") == [] and ble_says(None) == [] and ble_says("zz") == ["unreadable rest zz"]
+assert ble_says("0303FA FF".replace(" ", "")) == ["offers service FFFA"]
+
 marks, notes = logparse.parse_marks(MARKS)
 assert len(marks) == 1 and len(marks[0]["lines"]) == 4 and notes[0]["text"] == "patrol truck"
 assert marks[0]["lines"][1]["probes"] == ["GRTC-Radio", "govt"]
@@ -80,6 +92,28 @@ assert logparse.parse_alerts(ALERTS)[0]["tl"] == [-70, -60]
 assert logparse.parse_alerts(ALERTS)[0]["moved"] == 640 and logparse.parse_alerts(ALERTS)[0]["cluster"]
 _a = logparse.parse_alerts('A drive=9 up=5 tier=HIGH src=WIFI mac=04:E8:B9:00:00:01 best=-58 label="Govt laptop" asked="govt" wps="HP/OfficeJet" why=[SSID_HI|PROBE|]')[0]
 assert _a["asked"] == "govt" and _a["wps"] == "HP/OfficeJet"
+
+# the advert a Bluetooth alert matched on (adv=): decoded in the journal and in a device's history;
+# older lines, Wi-Fi lines and a line cut inside its adv= have none or say no more than they hold
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    _day = os.path.join(d, "2026-12-26")
+    os.makedirs(_day)
+    _l = 'A drive=9 up={0} tier=LOW src=BLE mac=F4:00:00:00:00:0{0} best=-89 dur=0 seen=1 label="Axon/TASER BLE" '
+    with open(os.path.join(_day, "1_drive9_alerts.log"), "w") as f:
+        f.write(_l.format(1) + "addr=random adv=02010607FF4D0341583031 tl=-89 why=[BLE_CID|]\n" +
+                _l.format(2) + "tl=-89 why=[BLE_CID|]\n" +
+                _l.format(3) + "addr=public adv=07FF4D0341583031 adv_len=90 why=[BLE_CID|]\n" +
+                ALERTS + _l.format(4) + "addr=random adv=02010607FF4D\n")
+    s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    s.ingest_all()
+    _j = {a["mac"][-1]: a for a in s.journal()["alerts"]}
+    assert _j["1"]["advert"]["addr"] == "random" and _j["1"]["advert"]["hex"] == "02010607FF4D0341583031"
+    assert _j["1"]["advert"]["says"][0] == "flags 06" and 'data 41583031 ("AX01")' in _j["1"]["advert"]["says"][1]
+    assert _j["2"]["advert"] is None and _j["6"]["advert"] is None
+    assert _j["3"]["advert"]["full_len"] == "90" and _j["3"]["advert"]["addr"] == "public"
+    assert _j["4"]["advert"] == {"addr": "random", "hex": "", "says": []}
+    assert s.device("F4:00:00:00:00:01")["alerts"][0]["advert"] == _j["1"]["advert"]
+print("the advert behind a Bluetooth alert: kept in the journal line and spelled out")
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     day = os.path.join(d, "2026-11-26")

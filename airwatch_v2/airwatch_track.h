@@ -10,6 +10,33 @@
 #include <stdint.h>
 #include <string.h>
 
+// The Bluetooth advert an alert rests on, kept for its journal line (adv=). A
+// device heard only once leaves nothing else to judge it by, and the full record
+// keeps the longest advert of a stay, which need not be the one that matched:
+// Axon gear takes turns between two. 64 bytes hold any ordinary advert (31) and
+// the start of a BLE 5 one.
+constexpr size_t KEPT_ADVERT_LEN = 64;
+struct KeptAdvert {
+  bool    valid;
+  bool    isPublic;                // the address: public (vendor-assigned) or random
+  uint8_t rank;                    // of the signature it matched (LABEL_RANK_; 0 = none itself)
+  uint8_t total;                   // bytes it had (255 = that or more)
+  uint8_t len;                     // bytes of it in data[]
+  uint8_t data[KEPT_ADVERT_LEN];
+};
+
+// The first advert stays, until one with a stronger signature comes.
+static inline void keepAdvert(KeptAdvert& k, uint8_t rank, bool isPublic, const uint8_t* data, size_t len,
+                              uint8_t total) {
+  if (k.valid && rank <= k.rank) return;
+  k.valid    = true;
+  k.isPublic = isPublic;
+  k.rank     = rank;
+  k.total    = total;
+  k.len      = static_cast<uint8_t>(len < KEPT_ADVERT_LEN ? len : KEPT_ADVERT_LEN);
+  if (k.len) memcpy(k.data, data, k.len);
+}
+
 // The cache is full of devices heard in the last half minute and one has to
 // go: should A go before B? A silenced (fleet) device first, then the lowest
 // tier, then the one silent longest. So a POLICE alert goes only when every

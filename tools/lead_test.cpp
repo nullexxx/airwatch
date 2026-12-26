@@ -83,6 +83,10 @@ int main() {
     check(rearmRestartDue(s), false, "one short");
     s = rearmStreak(s, true);
     check(rearmRestartDue(s), true, "three in a row: restart");
+    // the restart waits for loop() while a log is written (wifiRestartTick):
+    // another failed try meanwhile keeps it due, one that worked calls it off
+    check(rearmRestartDue(rearmStreak(s, true)), true, "failed again while waiting: still due");
+    check(rearmRestartDue(rearmStreak(s, false)), false, "worked while waiting: called off");
     for (int i = 0; i < 400; ++i) s = rearmStreak(s, true);
     check(s == 255 && rearmRestartDue(s), true, "the count does not wrap back to 0");
   }

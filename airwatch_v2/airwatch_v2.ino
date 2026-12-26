@@ -6363,11 +6363,11 @@ static void linkTick(uint32_t now) {
 // switch promiscuous mode off and on again. On an empty road this fires now
 // and then for no reason and costs nothing; if the driver really did stall,
 // it brings detection back without a power cycle.
+static uint8_t wifiFailStreak = 0;        // failed re-arms in a row, no frame in between
 static void wifiWatchdog(uint32_t now) {
   static uint32_t lastCheck    = 0;
   static uint32_t lastFrames   = 0;
   static uint32_t lastProgress = 0;
-  static uint8_t  failStreak   = 0;       // failed re-arms in a row, no frame in between
   if (!timeReached(now, lastCheck + 5000)) return;
   lastCheck = now;
 
@@ -6375,7 +6375,7 @@ static void wifiWatchdog(uint32_t now) {
   if (frames != lastFrames) {
     lastFrames   = frames;
     lastProgress = now;
-    failStreak   = 0;
+    wifiFailStreak = 0;
     return;
   }
   if ((now - lastProgress) < WIFI_STALL_REARM_MS) return;
@@ -6405,17 +6405,26 @@ static void wifiWatchdog(uint32_t now) {
   // Wi-Fi all the while. Now the board restarts, the way a failed start does
   // (fatalInitError): abort() counts as a crash, so a new build that cannot
   // listen is undone after three of these (updateGuardBoot).
-  failStreak = rearmStreak(failStreak, failed != nullptr);
-  if (rearmRestartDue(failStreak)) {
+  wifiFailStreak = rearmStreak(wifiFailStreak, failed != nullptr);
+  if (rearmRestartDue(wifiFailStreak)) {
     Console.printf("[WIFI] listening could not be re-armed %u times in a row (%s): restarting\n",
-                   static_cast<unsigned>(failStreak), failed ? failed : "?");
-#if ENABLE_MARK_LOG
-    journalFlushOngoing();                // alerts still in range (Bluetooth) reach the journal first
-#endif
-    Console.flush();
-    delay(200);
-    abort();
+                   static_cast<unsigned>(wifiFailStreak), failed ? failed : "?");
   }
+}
+
+// The restart itself, from loop() only. wifiWatchdog() runs inside serviceCore(),
+// which a mark or a block of the full record calls between its pieces: restarting
+// there cut that write off, and the flush below started a second one inside it, so
+// both were lost. From loop() no write is open. A frame heard, or a re-arm that
+// worked, before loop() gets here calls it off.
+static void wifiRestartTick() {
+  if (maintActive || !rearmRestartDue(wifiFailStreak)) return;
+#if ENABLE_MARK_LOG
+  journalFlushOngoing();                  // alerts still in range (Bluetooth) reach the journal first
+#endif
+  Console.flush();
+  delay(200);
+  abort();
 }
 
 // ============================================================
@@ -10794,6 +10803,7 @@ void loop() {
   sampleTick(now);
   seenTick(millis());            // fresh: a mark or sample above can take a while
 #endif
+  wifiRestartTick();             // after them: a finished press is saved before a restart
 
   // 6. Display state machine
   static uint32_t lastDisplayTime = 0;

@@ -65,7 +65,10 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
     Digi), fleet telematics (CalAmp), radio makers besides Motorola (E.F.
     Johnson, Tait), in-car ticket printers (Brother PocketJet on Wi-Fi Direct),
     and broad matches.
-  - **MINOR (ECHO):** traffic addressed to a matching device, and drones: the
+  - A router answering an Axon device the board did not hear itself is POLICE
+    too (the Axon may be farther away than the signal suggests). Traffic to any
+    other police maker's device is MAYBE.
+  - **MINOR (ECHO):** traffic addressed to other matching devices, and drones: the
     Remote ID most drones must broadcast (Wi-Fi and Bluetooth), and Skydio's
     addresses. One tick only, since hobby drones count too.
 - **Proximity heartbeat.** For POLICE targets it ticks faster as the signal
@@ -734,7 +737,7 @@ accepts the same commands.
 | `r` | restart and crash history |
 | `s` / `d` | per-signature hit counters / tracked devices |
 | `t` | toggle performance telemetry (includes GPS) |
-| `0` `1` `2` `3` | channel dwell: 150 (experimental) / 250 / 500 / 1000 ms |
+| `0` `1` `2` `3` | channel dwell: 150 (default) / 250 / 500 / 1000 ms |
 | `m` | mute / unmute |
 | `led` | LED colour test |
 | `dim auto` / `dim day` / `dim night` | screen and LED brightness: dim after sunset, always bright, or always dim |

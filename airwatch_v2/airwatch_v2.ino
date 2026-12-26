@@ -25,7 +25,8 @@
  *   short-short        once at power-on: buzzer works, monitor is running
  *   short-short-LONG   new HIGH target  (police-specific signature, direct)
  *   short-short        new LOW target   (broad vendor / in-vehicle router /
- *                                        traffic addressed to a HIGH prefix)
+ *                                        traffic addressed to a HIGH prefix;
+ *                                        sent straight to an Axon: HIGH)
  *   single tick        new ECHO / MINOR target (traffic addressed to a LOW
  *                      prefix, or a drone: Remote ID broadcast or Skydio)
  *   tick-tick ...      heartbeat while a HIGH target is in range
@@ -200,7 +201,7 @@
  *   ERASE       erase the mark log (all caps)
  *   s           per-signature hit counters      d   dump tracked devices
  *   t           turn the 2-second performance telemetry on / off (off at boot)
- *   0/1/2/3     channel dwell 150 (experimental) / 250 / 500 / 1000 ms
+ *   0/1/2/3     channel dwell 150 (default) / 250 / 500 / 1000 ms
  *   w / x       enter / leave home maintenance mode now (for testing)
  *   a           start road access (own Wi-Fi network) now
  *   m           mute / unmute alert sounds
@@ -514,11 +515,16 @@ constexpr size_t NUM_SCAN_CHANNELS = sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNEL
 // BLE passive scan duty: listen WINDOW out of every INTERVAL. The rest of
 // the airtime stays with the Wi-Fi sniffer (one shared 2.4 GHz radio).
 constexpr uint16_t BLE_SCAN_INTERVAL_MS       = 120;
-constexpr uint16_t BLE_SCAN_WINDOW_MS         = 30;
+// 45 (was 30, Dec 2026), together with 150 ms Wi-Fi stops (channelHopMs): for a
+// board without the Bluetooth helper. In tools/sched_sim.py's model a once-a-
+// second advertiser is heard within 2 s two times in three instead of under
+// half, and 1 / 6 / 11 stay within a point or so at 2 s (at 1 s about 6 points
+// lower). To go back: 30 here, 250 in channelHopMs and dwellSharedMs.
+constexpr uint16_t BLE_SCAN_WINDOW_MS         = 45;
 // BLE 5 (always on, see build_opt.h): extended adverts are heard on the regular 1M radio mode
 // at the same timing. Long range (Coded PHY) is a switch ("ble coded on"):
-// scanning both modes splits the window between them, so it widens to
-// BLE_SCAN_WINDOW_CODED_MS - less time for regular Bluetooth and Wi-Fi.
+// scanning both modes splits the window (BLE_SCAN_WINDOW_CODED_MS) between
+// them - less time for regular Bluetooth.
 constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 45;
 constexpr uint32_t BLE_WATCHDOG_MS            = 5000;
 // Self-healing: if a radio delivers nothing at all for this long, re-arm it.
@@ -1354,14 +1360,15 @@ uint32_t bleServiceTargetHits[NUM_BLE_SERVICE_TARGETS] = {0};
 uint32_t bleNameTargetHits[NUM_BLE_NAME_TARGETS]       = {0};
 uint32_t suppressedDevicesTotal                        = 0;
 
-uint32_t channelHopMs              = 250;
+uint32_t channelHopMs              = 150;   // was 250 until Dec 2026 (see BLE_SCAN_WINDOW_MS)
 // While the Bluetooth board covers Bluetooth, this board's own scan is off and
 // its Wi-Fi has the radio all the time: a shorter stop sweeps 2.4 GHz faster.
 // 1, 6 and 11 are still heard on every 2 s pass (tools/sched_sim.py, the
-// "2.4GHz BT board" cases); 3 and 9 go from ~0.75 to ~0.87. Back to
-// channelHopMs when it stops covering. A dwell set by hand (0-3) stays.
+// "2.4GHz BT board" cases); 3 and 9 go from ~0.75 to ~0.87. The shared dwell
+// is as short now, and separate so that either can change alone: back to
+// dwellSharedMs when it stops covering. A dwell set by hand (0-3) stays.
 constexpr uint32_t DWELL_BT_BOARD_MS = 150;
-uint32_t dwellSharedMs             = 250;   // the dwell with this board's own Bluetooth scanning
+uint32_t dwellSharedMs             = 150;   // the dwell with this board's own Bluetooth scanning
 bool     dwellByHand               = false;
 
 // Counters written from the Wi-Fi / BLE tasks, read from loop(). They are
@@ -5188,8 +5195,10 @@ static inline void considerLabel(Sighting& s, const char* label, uint8_t rank) {
 
 // The target's address appeared as a receiver / BSSID / WDS source: something
 // nearby is talking to it even though we did not hear it transmit.
+// receiver: the frame was sent to it over the air (address 1), not only
+// through a router on its behalf (addresses 3 and 4).
 static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
-                       const HeaderEvent& event, uint32_t now) {
+                       const HeaderEvent& event, uint32_t now, bool receiver) {
   Sighting s{};
   memcpy(s.mac, mac, 6);
   s.src     = SRC_WIFI;
@@ -5198,15 +5207,17 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
   s.rssi    = event.rssi;
   s.channel = event.channel;
   s.reasons = REASON_ECHO;
+  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
   if (prefixMatch->category == CAT_HIGH_CONF) {
-    s.tier     = TIER_LOW;     // traffic addressed to a police-specific device
+    // Traffic addressed to a police-specific device: MAYBE. Sent straight to an
+    // Axon: POLICE (echoIsPolice, airwatch_sigs.h), unless it is quieted here.
+    s.tier     = (!s.quiet && echoIsPolice(mac, receiver)) ? TIER_HIGH : TIER_LOW;
     s.reasons |= REASON_PREFIX_HIGH;
   } else {
     s.tier     = TIER_ECHO;
     s.reasons |= REASON_PREFIX_LOW;
   }
   if (event.frameType == WIFI_PKT_DATA) s.reasons |= REASON_DATA_FRAME;
-  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
   s.fire  = prefixMatch->category != CAT_HIGH_CONF && fireAsks(fireAskers, FIRE_ASKERS, mac);
   considerLabel(s, prefixMatch->label, LABEL_RANK_ECHO);
   if (isKnownUnit(mac)) {             // confirmed before: POLICE wherever it is heard, as an echo too
@@ -5539,20 +5550,20 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
 
   // --- Target addresses that appear as receiver / BSSID / WDS source. ---
   if (prefixMatch1 && !macMatches(event.addr1, event.addr2)) {
-    reportEcho(event.addr1, prefixMatch1, event, now);
+    reportEcho(event.addr1, prefixMatch1, event, now, true);
   }
 
   if (prefixMatch3 &&
       !macMatches(event.addr3, event.addr2) &&
       !macMatches(event.addr3, event.addr1)) {
-    reportEcho(event.addr3, prefixMatch3, event, now);
+    reportEcho(event.addr3, prefixMatch3, event, now, false);
   }
 
   if (prefixMatch4 &&
       !macMatches(event.addr4, event.addr2) &&
       !macMatches(event.addr4, event.addr1) &&
       !macMatches(event.addr4, event.addr3)) {
-    reportEcho(event.addr4, prefixMatch4, event, now);
+    reportEcho(event.addr4, prefixMatch4, event, now, false);
   }
 }
 
@@ -6989,7 +7000,7 @@ static void printTrackedDevices(uint32_t now) {
 static void runCommand(const char* cmd, bool fromWeb) {
   if (fromWeb) Console.printf("> %s\n", cmd);
   if (strcmp(cmd, "0") == 0) {
-    channelHopMs = dwellSharedMs = 150; dwellByHand = true; Console.println(F("[CONF] Dwell: 150 ms (experimental: faster sweep, fewer beacons per stop)"));
+    channelHopMs = dwellSharedMs = 150; dwellByHand = true; Console.println(F("[CONF] Dwell: 150 ms"));
   } else if (strcmp(cmd, "1") == 0) {
     channelHopMs = dwellSharedMs = 250; dwellByHand = true; Console.println(F("[CONF] Dwell: 250 ms"));
   } else if (strcmp(cmd, "2") == 0) {

@@ -816,6 +816,7 @@ LABELS = {
     "Panasonic": ("Panasonic device (laptop, TV, camera or other)", "unknown", True),
     "Mobile Terminal": ("Mobile data terminal", "vehicle", False),
     "Govt laptop": ('Laptop searching for "govt"', "either", True),
+    "Axon-searched net?": ("Network that Axon devices searched for", "either", True),
     "Zebra Device": ("Zebra handheld / printer", "either", True),
     "Havis Dock": ("Vehicle laptop dock", "vehicle", False), "Gamber-Johnson": ("Vehicle laptop mount", "vehicle", False),
     # routers and uplinks: vehicles AND buildings use them

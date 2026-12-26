@@ -141,6 +141,17 @@ int main(int argc, char** argv) {
         fail(0, std::string("prefix table: ") + t.label, "listed once", "listed twice");
   }
 
+  // A frame sent to a device that was not heard itself: POLICE only straight to an Axon.
+  {
+    const uint8_t axon[6] = {0x00, 0x25, 0xDF, 0x12, 0x34, 0x56};
+    const uint8_t watchguard[6] = {0x00, 0x1D, 0x96, 0x12, 0x34, 0x56};
+    const uint8_t group[6] = {0x01, 0x25, 0xDF, 0x12, 0x34, 0x56};
+    if (!echoIsPolice(axon, true)) fail(0, "a frame sent straight to an Axon", "POLICE", "not");
+    if (echoIsPolice(axon, false)) fail(0, "an Axon behind a router", "MAYBE", "POLICE");
+    if (echoIsPolice(watchguard, true)) fail(0, "a frame sent to another police maker", "MAYBE", "POLICE");
+    if (echoIsPolice(group, true)) fail(0, "a group address", "not", "POLICE");
+  }
+
   // What rides on a silenced fleet router (airwatch_sigs.h). A data frame or
   // a join request ties both ends; any other management frame only a sender
   // that is the fleet router itself.

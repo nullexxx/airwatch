@@ -109,6 +109,12 @@ const SSIDTarget ssidTargets[] = {
   // confirmed (two of them beside a "govt" building). Whole word, MAYBE.
   // An access point broadcasting it is labelled "Govt network" (buildings).
   {"GOVT",        "Govt laptop",       CAT_LOW_CONF,  MATCH_WORD},
+  // Two different Axon devices searched for it (drive 220 and Accord 49, Dec
+  // 2026), heard at 2 police places and in 1 of 318 comparison samples:
+  // probably the local Axon cameras' own network, which is a guess. The Axon
+  // address alerts by itself; this is for a router or other gear on the
+  // network. MAYBE; delete it if it turns up away from police.
+  {"BRUQAB5YETHE", "Axon-searched net?", CAT_LOW_CONF, MATCH_EXACT},
   // A Motorola Solutions radio probing for it, and an access point naming it,
   // at a Virginia State Police office (drives 91, 168).
   {"M-RADIOCONFIG", "Motorola RadioCfg", CAT_LOW_CONF,  MATCH_PREFIX},

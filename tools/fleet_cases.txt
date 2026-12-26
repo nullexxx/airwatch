@@ -46,6 +46,8 @@ VSP-RESCUE                | maybe  | maybe  | State Police (LOW name)
 Sheriff BodyWorn School   | maybe  | maybe  | the agency's name counts although the camera maker's pattern is the longer one
 SHERIFF-ARBITRATOR-RESCUE | maybe  | maybe  |
 VSP BodyWorn EMS-1        | maybe  | maybe  |
+brUqab5Yethe              | maybe  | maybe  | two Axon devices searched for it (Dec 2026)
+brUqab5Yethe-guest        | none   | none   | the exact name only
 COVA-EMS VASP             | maybe  | maybe  |
 STATE_POLICE_BUS          | police | police |
 Sheriff Unit 12           | maybe  | maybe  |

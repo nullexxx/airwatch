@@ -12,12 +12,43 @@ fits the three-board case (`case/airwatch3_case.scad`), which is a draft too.
 |---|---|
 | `airwatch3_rev_b/airwatch3_rev_b_gerbers.zip` | upload this to the board maker |
 | `airwatch3_rev_b/gerbers/` | the same 8 files unpacked: copper, solder mask and silkscreen top and bottom (`GTL GTS GTO GBL GBS GBO`), outline (`GKO`), drills (`DRL`) |
-| `airwatch3_rev_b/top.png`, `bottom_seen_from_below.png` | the silkscreen of each side |
+| `airwatch3_rev_b/top.png`, `bottom_seen_from_below.png` | a picture of each side, drawn by `pcb_gen.py` |
+| `pcb_gen.py` | draws the board and writes all of the above: edit this to change the board |
 | `check_netlist.py` | reads Gerbers, prints which holes the copper joins, and checks the rules below |
 
-The Gerbers were written by a generator script (`pcb_gen.py`, named in their
-headers) that is not in this repository. Gerbers are its output, so to change
-the board, add that script or redraw it in a PCB editor.
+The script that first wrote these Gerbers (`pcb_gen.py`, named in their headers)
+was lost. The one here was rebuilt from them and draws the same board: the same
+264 holes, and every edge of every layer within 0.005 mm. The rev B Gerbers are
+still the original files.
+
+## Changing the board
+
+```bash
+pip install matplotlib shapely pillow
+```
+
+1. In `pcb_gen.py`, edit `PARTS` (pads and their nets), `TRACKS` (copper) or
+   `silkscreen()` (labels), and raise `REV`. Positions are perfboard holes, as in
+   `docs/perfboard_gen.py`. The ground fill, its vias, the solder mask and the
+   drills follow by themselves; tracks don't, so a part that moves needs its
+   tracks moved too.
+2. Write it to a new folder:
+
+   ```bash
+   python3 pcb/pcb_gen.py pcb/airwatch3_rev_c
+   ```
+
+   It writes nothing if a net is in separate pieces, two nets touch or come
+   closer than 0.2 mm, copper is too near the edge, or two holes nearly meet.
+3. See what changed since rev B, layer by layer (with nothing edited, every
+   layer says "same"):
+
+   ```bash
+   python3 pcb/pcb_gen.py --compare pcb/airwatch3_rev_b/gerbers
+   ```
+
+4. Run `check_netlist.py` on the new folder (see the end of this page). It reads
+   the Gerbers alone, so it doesn't rely on the generator being right.
 
 ## The board
 
@@ -95,8 +126,10 @@ and their unused pins connect to nothing, as the firmware expects.
     Not a 1N4148: that one is fine for one LED but not for a strip, if one is
     ever fitted.
   - **D3: a 1N4148.**
-- **Silkscreen:** the legends use cut-out (inverted) text, which some cheap
-  board makers draw wrongly. Check the maker's preview before paying.
+- **Silkscreen:** the part outlines, and the holes in letters like D and 0, are
+  made by drawing a solid shape and then clearing its middle. A maker whose
+  software ignores the clearing prints solid white blocks instead. Check that
+  the maker's preview looks like the picture above before paying.
 - **Don't leave a helper powered alone on its USB cable for long while the
   main board is off.** Its data pins then feed the unpowered main board's pins
   through the 470 Ω resistors, a few mA: harmless for flashing, but not a

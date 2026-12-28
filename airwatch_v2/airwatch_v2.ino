@@ -1,7 +1,8 @@
 /*
  * AIRWATCH v2 - passive 2.4 GHz Wi-Fi + Bluetooth LE monitor
  * ==========================================================
- * Listens only. Never transmits, associates, or sends BLE scan requests.
+ * Listens only. Never transmits, associates, or sends BLE scan requests. (The
+ * Bluetooth helper board can be told to send scan requests: BT_ACTIVE_SCAN, off.)
  *
  * BOARDS
  *   Seeed XIAO ESP32-S3 with PSRAM (buzzer D2, NeoPixel D3, OLED SDA D4 /
@@ -419,6 +420,14 @@
 //       only speaks up for a sure thing. Press beeps and mode sounds stay.
 #ifndef ALERT_SOUND
   #define ALERT_SOUND 0
+#endif
+// 1 = the Bluetooth board (three-board build) asks every scannable device it hears
+// for its extra data, as phones do: names and codes that are not in the advert
+// itself. It then transmits, under a random address made anew at each start (never
+// its own). 0 = it only listens (default). Nothing here changes this board's own
+// Bluetooth scan, which stays passive, so it does nothing in a one-board car.
+#ifndef BT_ACTIVE_SCAN
+  #define BT_ACTIVE_SCAN 0
 #endif
 // Which car this board is in, when one receiver serves several: set by the
 // builder from the car's file (cars/<name>.h: CAR_NAME is that name). Empty =
@@ -931,6 +940,7 @@ struct BleEvent {
   uint8_t     nameMask;    // bitmask of matched bleNameTargets
   bool        soloCompany; // HIGH only because of a company ID: confirm with a 2nd advert
   bool        isPublic;    // public (vendor-assigned) address, else random
+  bool        reply;       // not an advert: the answer to a scan request (active scan)
   uint8_t     advertTotal; // bytes the advert had (255 = that or more)
   uint8_t     advertLen;   // bytes of it in advert[]
   uint8_t     advert[KEPT_ADVERT_LEN];   // the advert itself, for the journal's adv=
@@ -970,6 +980,8 @@ struct Observation {
   bool     hidden;         // Wi-Fi: beacon / probe answer of a hidden network
   uint8_t  apChannel;      // Wi-Fi: channel it says it is on (DS element), 0 = not given
   bool     joined;         // Wi-Fi: text is the network it asked to join (assoc / reassoc request)
+  uint8_t  pdu;            // BLE: the advert's type (one linkPduBit), 0 = not known
+  bool     reply;          // BLE: detail[] is the answer to a scan request, not an advert
 };
 
 struct RecentEntry {
@@ -998,6 +1010,7 @@ struct RecentEntry {
   NetCfg   net;            // Wi-Fi: channel width and security, 0 = not known
   bool     phone;          // BLE: phone-type advert: written in marks, left out of samples
   bool     hidden;         // Wi-Fi: a hidden network's beacon / probe answer
+  uint8_t  pduMask;        // BLE: advert types heard from it (linkPduBit, logs pdu=); PDU_REPLIED: it answered a scan request
   uint8_t  apChannel;      // Wi-Fi: its own channel (DS element) - vs ch= the board was tuned to
   // The full record (see "SEEN LOG"): where this stay began and where its
   // signal was strongest, and when it was last written.
@@ -1009,6 +1022,12 @@ struct RecentEntry {
   bool     hasFrom, hasBestPos;
   bool     seenDone;            // this stay's final SEEN line is written
 };
+
+constexpr uint8_t PDU_REPLIED = 0x80;    // RecentEntry.pduMask, beside linkPduBit's seven
+static_assert(LINK_PDU_COUNT == 7, "RecentEntry.pduMask holds seven advert types and PDU_REPLIED");
+// What a device answered to a scan request (active scan), logs rsp=. One per
+// recentTable slot, in PSRAM only: without it rsp= is left out.
+struct BleReply { uint8_t len; uint8_t data[OBS_DETAIL_LEN]; };
 
 // Small always-in-RAM companion of recentTable[], one per slot, holding
 // everything the per-frame search and the 1 Hz screen count need. The big
@@ -1255,6 +1274,7 @@ uint16_t*    recentOrder = nullptr;     // scratch for sorting a mark
 // RECENT_PROBES per device. PSRAM only; without it, just one (text).
 typedef char ProbeNames[RECENT_PROBES][OBS_TEXT_LEN + 1];
 ProbeNames*  recentProbes = nullptr;
+BleReply*    recentReplies = nullptr;   // see BleReply
 size_t       recentCap   = 0;
 bool         recentInPsram = false;
 bool         dumpInProgress = false;    // mark log is printing: hold other serial output
@@ -1318,6 +1338,7 @@ ObsThrottle  linkWifiObsThrottle;             // touched only by the link task
 ObsThrottle  linkWifiCapThrottle;             // link task: per-device coalescing before the queues
 ObsThrottle  linkBleObsThrottle;
 volatile uint32_t linkWifiFrames = 0, linkBleAdverts = 0;
+volatile uint32_t linkBleReplies = 0;           // answers to the Bluetooth board's scan requests (active scan)
 volatile bool     linkUpdating   = false;       // a helper is being updated: its data is ignored
 LinkUpdReply      linkReply{};                  // the last update reply (under linkMux)
 volatile uint8_t  linkReplyFrom  = 0;
@@ -2136,6 +2157,9 @@ static void printAdvert(Print& out, const TrackedDevice& d) {
   if (a->len) out.print(" adv=");
   for (uint8_t i = 0; i < a->len; ++i) out.printf("%02X", a->data[i]);
   if (a->total > a->len) out.printf(" adv_len=%u", static_cast<unsigned>(a->total));
+  // active scan: what only the answer to our request showed (a passive scan would have missed, or rated lower)
+  const ReplyGain gain = replyGain(*a);
+  if (gain) out.print(gain == REPLY_ONLY ? " reply=only" : " reply=raised");
 }
 
 static inline void timelineNote(const TrackedDevice& d, int8_t rssi, uint32_t now) {
@@ -2770,12 +2794,15 @@ static void noteSighting(const Sighting& s, uint32_t now) {
   }
 
   ++sightingCount;
-  if (d->sightings < 0xFFFF) ++d->sightings;
+  const bool isReply = s.ble && s.ble->reply;
+  if (d->sightings < 0xFFFF && !sameHearing(isReply, newEncounter, silentFor)) ++d->sightings;
   d->reasonMask |= s.reasons;
   if (s.ble) {
-    if (KeptAdvert* a = advertOf(*d))      // no reasons: a known unit's advert that matched nothing itself
+    if (KeptAdvert* a = advertOf(*d)) {    // no reasons: a known unit's advert that matched nothing itself
+      noteAdvertSource(*a, isReply, s.ble->reasons ? s.ble->labelRank : 0);
       keepAdvert(*a, s.ble->reasons ? s.ble->labelRank : 0, s.ble->isPublic, s.ble->advert, s.ble->advertLen,
                  s.ble->advertTotal);
+    }
   }
 
   // Quiet list (see quietSsidTargets). A HIGH signature always lifts the cap.
@@ -3422,6 +3449,7 @@ static void recentNote(const Observation& o, uint32_t now) {
 #endif
     memset(e, 0, sizeof(*e));
     if (recentProbes) memset(recentProbes[slot], 0, sizeof(ProbeNames));
+    if (recentReplies) recentReplies[slot].len = 0;
     e->valid     = true;
     memcpy(e->mac, o.mac, 6);
     e->bestRssi  = o.rssi;
@@ -3438,6 +3466,7 @@ static void recentNote(const Observation& o, uint32_t now) {
 
   e->lastSeen = now;
   x.lastSeen  = now;
+  const bool hadCid = (e->kinds & OBS_HAS_CID) != 0;
   e->kinds   |= o.kind;
   if (o.rssi > e->bestRssi) {
     e->bestRssi = o.rssi;
@@ -3459,8 +3488,10 @@ static void recentNote(const Observation& o, uint32_t now) {
     if (e->reports < 0xFFFF) ++e->reports;
     e->lastCountedSec = sec;
   }
-  if (o.kind & OBS_HAS_CID) e->bleCompany = o.bleCompany;
-  if (o.bleService) e->bleService = o.bleService;
+  // (a reply fills in what the advert did not say; it does not replace it)
+  if ((o.kind & OBS_HAS_CID) && !(o.reply && hadCid)) e->bleCompany = o.bleCompany;
+  if (o.bleService && !(o.reply && e->bleService)) e->bleService = o.bleService;
+  e->pduMask |= o.pdu | (o.reply ? PDU_REPLIED : 0);
   if (o.text[0]) { strncpy(e->text, o.text, sizeof(e->text) - 1); e->text[sizeof(e->text) - 1] = '\0'; }
   // Every different network name it searches for (a cruiser laptop or radio
   // looking for its agency's networks is one of the best clues there is).
@@ -3488,8 +3519,13 @@ static void recentNote(const Observation& o, uint32_t now) {
   if (o.hidden) e->hidden = true;
   if (o.apChannel) e->apChannel = o.apChannel;
   if (o.kind & (OBS_BLE | OBS_BLE_PUBLIC)) {
-    // keep the fullest advert seen (a device may alternate short and long ones)
-    if (o.detailLen >= e->detailLen && o.detailLen > 0) {
+    // keep the fullest advert seen (a device may alternate short and long ones), and the fullest reply
+    if (o.reply) {
+      if (recentReplies && o.detailLen >= recentReplies[slot].len) {
+        memcpy(recentReplies[slot].data, o.detail, o.detailLen);
+        recentReplies[slot].len = o.detailLen;
+      }
+    } else if (o.detailLen >= e->detailLen && o.detailLen > 0) {
       memcpy(e->detail, o.detail, o.detailLen); e->detailLen = o.detailLen;
     }
   } else if (o.detail[0]) {
@@ -4221,6 +4257,17 @@ static void printRecentDevice(Print& f, const RecentEntry& r, uint32_t now, bool
       f.print(" adv=");
       for (uint8_t i = 0; i < r.detailLen && i < OBS_DETAIL_LEN; ++i) f.printf("%02X", r.detail[i]);
     }
+    bool firstPdu = true;                                // the advert types it used: ADV_IND and ADV_SCAN_IND can be asked for more
+    for (uint8_t i = 0; i < LINK_PDU_COUNT; ++i) {
+      if (!((r.pduMask >> i) & 1U)) continue;
+      f.printf("%s%s", firstPdu ? " pdu=" : ",", LINK_PDU_NAMES[i]);
+      firstPdu = false;
+    }
+    if ((r.pduMask & PDU_REPLIED) && recentReplies) {    // active scan: what it answered ("-": it answered, with nothing in it)
+      const BleReply& y = recentReplies[&r - recentTable];
+      f.print(y.len ? " rsp=" : " rsp=-");
+      for (uint8_t i = 0; i < y.len; ++i) f.printf("%02X", y.data[i]);
+    }
   } else {
     if (r.mac[0] & 0x02) f.print(" mac=private");        // randomised, not a vendor address
     if (r.hasPeer) f.printf(" peer=%02X:%02X:%02X:%02X:%02X:%02X",
@@ -4523,6 +4570,8 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
     f.printf(" bt_board=%s c5_board=%s", bt[0] ? bt : "off", c5[0] ? c5 : "off");
     if (bt[0] && linkChipName(btChip)[0]) f.printf(" bt_chip=%s", linkChipName(btChip));
     if (bt[0]) f.printf(" bt_long_range=%s", (btFlags & 1) ? "on" : "off");   // running, not just asked for
+    if (bt[0]) f.printf(" bt_active_scan=%s bt_replies=%lu", (btFlags & 6) == 6 ? "on" : "off",   // ... the same
+                        static_cast<unsigned long>(linkBleReplies));
     // this drive's capture by each helper (stored per drive by the review server)
     linkHealthPrint(f, linkBt, "bt", linkParseBt.badFrames);
     linkHealthPrint(f, linkC5, "c5", linkParseC5.badFrames);
@@ -5745,11 +5794,14 @@ static inline void bleCheckService(BleEvent& ev, bool& matched, uint16_t uuid16)
 // audio, no heap, no shared counter mutations. Each caller has its own
 // throttle. le = the address least-significant byte first, as NimBLE gives it.
 static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
-                           const uint8_t* payloadData, size_t total, bool ext, bool coded,
+                           const uint8_t* payloadData, size_t total, uint8_t flags,
                            ObsThrottle& throttle) {
-  bump(bleAdvertsSeen);
-  if (ext) bump(bleExtAdvertsSeen);
-  if (coded) bump(bleCodedAdvertsSeen);
+  const bool reply = (flags & LINK_ADV_REPLY) != 0;    // the answer to a scan request (active scan)
+  if (!reply) {
+    bump(bleAdvertsSeen);
+    if (flags & LINK_ADV_EXT) bump(bleExtAdvertsSeen);
+    if (flags & LINK_ADV_CODED) bump(bleCodedAdvertsSeen);
+  }
 
   BleEvent ev{};
   for (int i = 0; i < 6; ++i) ev.mac[i] = le[5 - i];
@@ -5757,6 +5809,7 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
   ev.category  = CAT_MINOR;
   ev.prefixIdx = 0xFF;
   ev.isPublic  = isPublic;
+  ev.reply     = reply;
   bool matched = false;
 
   // For the mark log: first company ID / service UUID / name in this advert.
@@ -5764,6 +5817,8 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
   memcpy(obs.mac, ev.mac, 6);
   obs.kind = isPublic ? OBS_BLE_PUBLIC : OBS_BLE;
   obs.rssi = ev.rssi;
+  obs.pdu = linkPduBit(flags);
+  obs.reply = reply;
 
   // 1) Vendor prefix - only meaningful for public (IEEE-assigned) addresses.
   if (isPublic) {
@@ -5924,7 +5979,8 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
   // phone is reported once a second like anything else.
   if (phoneAdvert && uxQueueMessagesWaiting(obsQueue) >= obsQueueCap / 2) {
     bump(phoneShed);
-  } else if (obsThrottlePass(throttle, obs.mac, millis())) {
+  // (a reply comes a moment behind its advert: a turn of its own, or it would never be noted)
+  } else if (obsThrottlePass(throttle, obs.mac, millis(), reply ? 0x5CA45B5EUL : 0UL)) {
     if (xQueueSend(obsQueue, &obs, 0) != pdTRUE) bump(obsDrops);
   }
 #endif
@@ -5952,7 +6008,8 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
   // was the one dropped. With room in the queue nothing changes: every repeat
   // still goes through, for the signal strength and the heartbeat.
   const uint32_t sameSalt = 0xB1E00000UL ^ (static_cast<uint32_t>(ev.reasons) << 3) ^ ev.category ^
-                            (static_cast<uint32_t>(ev.labelRank) << 20) ^ (ev.soloCompany ? 0x00080000UL : 0UL);
+                            (static_cast<uint32_t>(ev.labelRank) << 20) ^ (ev.soloCompany ? 0x00080000UL : 0UL) ^
+                            (reply ? 0x5CA45B5EUL : 0UL);
   const bool repeat = !throttlePass(throttle, ev.mac, millis(), sameSalt, BLE_COALESCE_MS);
   if (repeat && uxQueueMessagesWaiting(bleQueue) >= BLE_QUEUE_SIZE / 2) {
     bump(capCoalesced);
@@ -5968,14 +6025,16 @@ static void bleEvaluateAdvert(const NimBLEAdvertisedDevice* dev) {
   const NimBLEAddress& addr = dev->getAddress();
   const uint8_t* le = addr.getVal();          // least-significant byte first
   if (!le) return;
-  bool ext = false, coded = false;
+  bool legacy = true, coded = false;
 #if AIRWATCH_BLE5
-  ext   = !dev->isLegacyAdvertisement();
-  coded = dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED;
+  legacy = dev->isLegacyAdvertisement();
+  coded  = dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED;
 #endif
+  const bool directed = legacy && dev->getAdvType() == 1;        // ADV_DIRECT_IND
+  const uint8_t props = (legacy ? 16 : 0) | (dev->isConnectable() ? 1 : 0) | (dev->isScannable() ? 2 : 0) | (directed ? 5 : 0);
   const std::vector<uint8_t>& payload = dev->getPayload();
   bleEvaluateRaw(le, addr.getType() == BLE_ADDR_PUBLIC, static_cast<int8_t>(dev->getRSSI()),
-                 payload.data(), payload.size(), ext, coded, bleObsThrottle);
+                 payload.data(), payload.size(), linkAdvFlags(props, coded), bleObsThrottle);
 }
 
 class AirwatchBleCallbacks : public NimBLEScanCallbacks {
@@ -6108,8 +6167,9 @@ static void linkHandle(LinkPeer& peer, const LinkParser& p) {
         memcpy(&a, d, sizeof(a));
         if (sizeof(a) + a.len <= n) {
           bump(linkBleAdverts);
+          if (a.flags & LINK_ADV_REPLY) bump(linkBleReplies);
           bleEvaluateRaw(a.addr, a.addrType == 0, a.rssi, d + sizeof(a), a.len,
-                         (a.flags & 1) != 0, (a.flags & 2) != 0, linkBleObsThrottle);
+                         a.flags, linkBleObsThrottle);
         }
       }
       break;
@@ -6192,7 +6252,8 @@ static bool linkFastDrive(uint32_t now) {
 
 static void linkSendConfig() {
   LinkConfig c{};
-  c.flags = (btCodedOn ? LINK_CFG_BT_CODED : 0) | (linkFastDrive(millis()) ? LINK_CFG_FAST : 0);
+  c.flags = (btCodedOn ? LINK_CFG_BT_CODED : 0) | (BT_ACTIVE_SCAN ? LINK_CFG_BT_ACTIVE : 0) |
+            (linkFastDrive(millis()) ? LINK_CFG_FAST : 0);
   c.focus5g = focus5gChannel;
   linkSend(LINK_ROLE_ALL, LINK_CONFIG, &c, sizeof(c));
 }
@@ -6267,6 +6328,10 @@ static void linkPrintPeer(const LinkPeer& peer, uint32_t now) {
                    : btCodedOn ? ", long range asked for but NOT running (refused or not yet set)" : ", long range off",
                  h.proto != LINK_PROTO ? ", link version differs: update it" : "",
                  peer.bad[0] ? (String(", skipping build ") + peer.bad).c_str() : "");
+  if (peer.role == LINK_ROLE_BT)
+    Console.printf("[LINK]   active scan %s (BT_ACTIVE_SCAN %d), replies %lu\n",
+                   (st.flags & 4) ? "on" : BT_ACTIVE_SCAN ? "asked for but NOT running (refused, or an older build)" : "off",
+                   BT_ACTIVE_SCAN, static_cast<unsigned long>(linkBleReplies));
   Console.printf("[LINK]   this drive: heard %lu, sent %lu, lost %lu, cut short %lu, gone or not listening %lu s "
                  "(%u times), setup %s (now %s), channel changes refused %lu\n",
                  static_cast<unsigned long>(peer.tot.heard), static_cast<unsigned long>(peer.tot.sent),
@@ -10664,6 +10729,9 @@ void setup() {
   if (!recentIndex) recentIndex = static_cast<RecentIndex*>(calloc(recentCap, sizeof(RecentIndex)));
   if (!recentOrder) recentOrder = static_cast<uint16_t*>(calloc(recentCap, sizeof(uint16_t)));
   if (recentInPsram) recentProbes = static_cast<ProbeNames*>(ps_calloc(recentCap, sizeof(ProbeNames)));
+#if ENABLE_LINK && BT_ACTIVE_SCAN
+  if (recentInPsram) recentReplies = static_cast<BleReply*>(ps_calloc(recentCap, sizeof(BleReply)));
+#endif
   // Signal timelines (optional: without them alerts are logged as before)
   if (psramFound()) deviceTimeline = static_cast<int8_t*>(ps_calloc(DEVICE_CACHE_SIZE, TIMELINE_SECONDS));
   if (!deviceTimeline) deviceTimeline = static_cast<int8_t*>(calloc(DEVICE_CACHE_SIZE, TIMELINE_SECONDS));

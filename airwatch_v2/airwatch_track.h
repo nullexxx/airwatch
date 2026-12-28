@@ -23,7 +23,30 @@ struct KeptAdvert {
   uint8_t total;                   // bytes it had (255 = that or more)
   uint8_t len;                     // bytes of it in data[]
   uint8_t data[KEPT_ADVERT_LEN];
+  uint8_t advertRank;              // the strongest signature in any advert of this encounter (0 = none) ...
+  uint8_t replyRank;               // ... and in any reply to our scan request (active scan; noteAdvertSource)
 };
+
+// Active scan: did a reply tell us something the device's own adverts did not?
+// REPLY_ONLY: nothing it advertised matched, so a passive scan would have missed
+// it. REPLY_RAISED: its adverts matched too, on something weaker. (Journal reply=.)
+static inline void noteAdvertSource(KeptAdvert& k, bool reply, uint8_t rank) {
+  uint8_t& r = reply ? k.replyRank : k.advertRank;
+  if (rank > r) r = rank;
+}
+enum ReplyGain : uint8_t { REPLY_NONE = 0, REPLY_ONLY = 1, REPLY_RAISED = 2 };
+static inline ReplyGain replyGain(const KeptAdvert& k) {
+  if (k.replyRank <= k.advertRank) return REPLY_NONE;
+  return k.advertRank ? REPLY_RAISED : REPLY_ONLY;
+}
+
+// A reply that comes right behind an advert that counted is the same hearing,
+// not a second one. It must not be counted as one: a maker code alone becomes
+// POLICE at the second hearing, and one advert with its reply would do it.
+constexpr uint32_t REPLY_SAME_MS = 50;
+static inline bool sameHearing(bool reply, bool newEncounter, uint32_t silentMs) {
+  return reply && !newEncounter && silentMs < REPLY_SAME_MS;
+}
 
 // The first advert stays, until one with a stronger signature comes.
 static inline void keepAdvert(KeptAdvert& k, uint8_t rank, bool isPublic, const uint8_t* data, size_t len,

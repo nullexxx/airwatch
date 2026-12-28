@@ -3,7 +3,7 @@
 Mark log:
   #MARK drive=.. mark=.. saw=POLICE|NOTHING type=DURING_ALERT|NO_ALERT ...
   WIFI <mac> frames=.. ch=.. rssi=.. ... ssid=".." ...   (heard in the 30 s window)
-  BLE  <mac> addr=public|random rssi=.. ... cid=.. svc=.. name=".." adv=..
+  BLE  <mac> addr=public|random rssi=.. ... cid=.. svc=.. name=".." adv=.. pdu=.. rsp=..
   ALERT|EARLIER <mac> tier=.. src=.. rssi=.. beeped=yes|no shown=yes|no label=".." at=lat,lon mph=.. why=[..]
   #NOTE drive=.. mark=.. saw=.. text=".."
 Alert journal:
@@ -262,7 +262,9 @@ def parse_seen(text):
       WIFI <mac> frames=BP ch=6 rssi=<best> secs=<n> start=<s> dur=<s> best_at=<s>
            [ssid= probes= joined= peer= wps= vie= fp= net= apch= hidden=] [at=lat,lon mph=] [from=lat,lon]
            [ongoing=yes] [cut=yes]
-      BLE  <mac> addr=random rssi= secs= start= dur= best_at= [name= cid= svc= adv=] ... [phone=yes]
+      BLE  <mac> addr=random rssi= secs= start= dur= best_at= [name= cid= svc= adv= pdu= rsp=] ... [phone=yes]
+    pdu = the advert types heard from it (ADV_IND, ADV_SCAN_IND, ...); rsp = its answer to a scan
+    request ("-" = an empty one), when the Bluetooth board scans actively.
     start / best_at are seconds since power-on; "t0" is the clock time of
     power-on from the block header when it has one, so the reader can turn them
     into times. ongoing = still in range when written (a later line for the same
@@ -301,6 +303,7 @@ def parse_seen(text):
             "ch": _int(d.get("ch")), "apch": _int(d.get("apch")), "frames": d.get("frames"),
             "ssid": d.get("ssid"), "name": d.get("name"), "addr": d.get("addr"),
             "cid": d.get("cid"), "svc": d.get("svc"), "adv": d.get("adv"), "wps": d.get("wps"),
+            "pdu": d.get("pdu"), "rsp": d.get("rsp"),
             "vie": d.get("vie"), "fp": (d.get("fp") or "").upper() or None, "net": d.get("net"),
             "peer": (d.get("peer") or "").upper() or None,
             "probes": [x for x in (d.get("probes") or "").split("|") if x] or None,

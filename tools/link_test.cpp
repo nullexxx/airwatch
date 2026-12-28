@@ -10,6 +10,7 @@
 //    waited for.
 // 5. A build sent to a helper is on trial: one that crashes at every start and
 //    is put back is marked failed, one that stays up is kept.
+// 6. What kind of advert it was: the controller's event type to the name in the logs.
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -61,6 +62,31 @@ static int run(int fakeStarts) {
   printf("%s: %zu frames sent, all %s in order, %zu stray\n", fakeStarts ? "fake frame starts" : "noise",
          sent.size(), next == sent.size() ? "arrived" : "NOT", extra);
   return (next == sent.size() && extra <= 3) ? 0 : 1;
+}
+
+// The advert types, from the event type bits of the Bluetooth specification.
+static int advertTypes() {
+  struct { uint8_t props; const char* name; bool reply; } t[] = {
+    {0x13, "ADV_IND", false}, {0x12, "ADV_SCAN_IND", false}, {0x10, "ADV_NONCONN_IND", false}, {0x15, "ADV_DIRECT_IND", false},
+    {0x1B, "", true}, {0x1A, "", true},                        // answers to a scan request
+    {0x01, "EXT_CONN", false}, {0x02, "EXT_SCAN", false}, {0x00, "EXT_NONCONN", false}, {0x05, "EXT_CONN", false},
+    {0x0A, "", true},
+  };
+  for (const auto& c : t) for (int coded = 0; coded < 2; ++coded) {
+    const uint8_t f = linkAdvFlags(c.props, coded != 0), bit = linkPduBit(f);
+    const char* got = "";
+    int n = 0;
+    for (uint8_t i = 0; i < LINK_PDU_COUNT; ++i) if (bit & (1U << i)) { got = LINK_PDU_NAMES[i]; ++n; }
+    if (strcmp(got, c.name) != 0 || n != (c.name[0] ? 1 : 0) || ((f & LINK_ADV_REPLY) != 0) != c.reply ||
+        ((f & LINK_ADV_EXT) == 0) != ((c.props & 16) != 0) || ((f & LINK_ADV_CODED) != 0) != (coded != 0) || (bit & 0x80)) {
+      printf("advert type %02X: \"%s\", expected \"%s\"\n", c.props, got, c.name);
+      return 1;
+    }
+  }
+  if (linkPduBit(LINK_ADV_EXT) || linkPduBit(0)) { printf("an older board's advert was given a type\n"); return 1; }
+  static_assert((LINK_CFG_BT_ACTIVE & (LINK_CFG_BT_CODED | LINK_CFG_FAST)) == 0, "settings bits overlap");
+  puts("advert types: every one named right");
+  return 0;
 }
 
 // A frame cut off, then nothing: what follows must not wait for 1,200 more bytes.
@@ -247,5 +273,5 @@ int main() {
     return 1;
   }
   printf("Bluetooth board: stands in only while up, listening and hearing\n");
-  return run(0) | run(1) | cutOff() | answers() | trial();
+  return run(0) | run(1) | cutOff() | answers() | trial() | advertTypes();
 }

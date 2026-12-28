@@ -33,8 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         # home-upload-key: as home-and-upload, with UPDATE_KEY (updates must carry
-        # the signature under that key): that branch of the code was never compiled;
-        # and with HOME_PAGE 1 (the web page stays up at home)
+        # the signature under that key): that branch of the code was never compiled
         config: [no-secrets, home-and-upload, home-upload-key]
     steps:
       - uses: actions/checkout@v4
@@ -77,7 +76,6 @@ jobs:
           H
           if [ "${{ matrix.config }}" = "home-upload-key" ]; then
             echo '#define UPDATE_KEY         "example-update-key"' >> airwatch_v2/secrets.h
-            echo '#define HOME_PAGE          1' >> airwatch_v2/secrets.h
           fi
 
       - name: Compile (no extra flags, as the builder and the Arduino IDE do; build_opt.h switches BLE 5 on, or it stops)

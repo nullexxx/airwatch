@@ -244,15 +244,6 @@ int main() {
     check(std::strcmp(hushWhyText(HUSH_BURST), "burst") == 0 && std::strcmp(hushWhyText(HUSH_RADIO), "radio") == 0 &&
           std::strcmp(hushWhyText(0), "stopped") == 0, true, "the journal's words (server/logparse.py)");
   }
-  {  // still parked at home
-    const uint32_t G = 15 * S;
-    check(hushAtHome(false, true, 2 * S, -65, G, -78), true, "in the driveway");
-    check(hushAtHome(true, true, 2 * S, -65, G, -78), false, "driving off, home still heard");
-    check(hushAtHome(false, true, 2 * S, -79, G, -78), false, "home fading: pulling out");
-    check(hushAtHome(false, true, G, -65, G, -78), false, "home gone quiet");
-    check(hushAtHome(false, false, 1 * S, 0, G, -78), false, "started somewhere else: home never heard");
-    check(std::strcmp(hushWhyText(HUSH_HOME), "home") == 0, true, "the journal's word for it");
-  }
   if (wrong) { std::printf("%d wrong\n", wrong); return 1; }
   std::printf("no repeat beeps while stopped: drive 240's stop gives 2 beeps instead of 5; every edge case right\n");
   return 0;

@@ -324,7 +324,7 @@ async home(){
   // board health: only when something is wrong
   const probs=boardProblems(fw,dr,rs,hl,ar);
   if(probs.length)probs.forEach(p=>add(p.bad?"!":"•",p.bad?"bad":"warn",p.html,"board","board"));
-  else add("✓","ok",`Board: all good (${fwCurrent(fw)?"firmware current, ":""}no crashes, power dips or lost frames lately).`,"board","board");
+  else add("✓","ok",`Board: all good (${fwCurrent(fw)?"firmware current, ":""}${noTrouble(dr,rs,hl,ar)}).`,"board","board");
   // an upload the board has already deleted its copy of, that is not in any view here
   if((s.unread||[]).length)add("!","bad",`<b>${s.unread.length} upload file${s.unread.length>1?"s":""} could not be read</b> into the index, so ${s.unread.length>1?"they are":"it is"} missing from every view (the file${s.unread.length>1?"s are":" is"} kept; the server log says why): ${s.unread.slice(0,3).map(esc).join(", ")}${s.unread.length>3?" …":""}.`,"board","board");
   const sd=s.samples||0;
@@ -347,11 +347,14 @@ async home(){
 },
 // ---------------- Board: firmware, syncs, crashes, capture health ----------------
 async board(){
-  const [fw,dr,rs,ar,chs,hl]=await Promise.all([get("api/firmware"),get("api/drops"),get("api/resets"),get("api/arrivals"),get("api/channels"),get("api/homelog")]);
+  const [fw,drops,resets,arrivals,chs,homelog]=await Promise.all([get("api/firmware"),get("api/drops"),get("api/resets"),get("api/arrivals"),get("api/channels"),get("api/homelog")]);
+  // what each list shows: not the rows that were cleared, unless asked for (clearBar)
+  const all=boardLists={drops,resets,arrivals,homelog},[dr,rs,ar,hl]=["drops","resets","arrivals","homelog"].map(k=>showCleared.has(k)?all[k]:uncleared(all[k]));
+  const none=(k,words)=>`<p class="msg">${all[k].length?"Nothing new since you cleared this list.":words}</p>`;
   const sec=ms=>ms==null?"":(ms/1000).toFixed(1)+" s";
-  const cur=fw.current,b=fw.builder,bd=fw.board;const probs=boardProblems(fw,dr,rs,hl,ar);
-  $("#board").innerHTML=`<div class="card"><b>Summary</b>${probs.length?probs.map(p=>`<div class="need"><span class="ic ${p.bad?"bad":"warn"}">${p.bad?"!":"•"}</span><span class="tx">${p.html}</span></div>`).join("")
-     :`<div class="need"><span class="ic ok">✓</span><span class="tx">All good: ${fwCurrent(fw)?"firmware current, ":""}no crashes, power dips or lost frames lately.</span></div>`}</div>
+  const cur=fw.current,b=fw.builder,bd=fw.board;const probs=boardProblems(fw,drops,resets,homelog,arrivals);
+  $("#board").innerHTML=`<div class="card"><b>Summary</b>${Object.values(all).some(l=>uncleared(l).length)?` <button class="b" data-clear="resets homelog arrivals drops" title="Hide everything now in the four lists below: arrivals, Home Wi-Fi log, crashes and power dips, capture health. Nothing is erased.">clear all lists</button>`:""}${probs.length?probs.map(p=>`<div class="need"><span class="ic ${p.bad?"bad":"warn"}">${p.bad?"!":"•"}</span><span class="tx">${p.html}</span></div>`).join("")
+     :`<div class="need"><span class="ic ok">✓</span><span class="tx">All good: ${fwCurrent(fw)?"firmware current, ":""}${noTrouble(drops,resets,homelog,arrivals)}.</span></div>`}</div>
    ${carsCard(fw.cars||[])}${newCars(fw)?`<div class="card"><b>New cars</b>${newCars(fw)}</div>`:""}
    <div class="card"><b>Firmware</b><p class="msg">${cur
      ?`Newest build: <b>${esc(cur.build)}</b>${cur.message?" &ndash; "+esc(cur.message):""} (built ${esc(cur.built_at?when(cur.built_at):"?")}, ${(cur.size/1024|0)} KB, <a href="firmware/current.bin">download</a>).`
@@ -363,7 +366,7 @@ async board(){
        const chip=k==="bt"&&h&&h.chip?` (XIAO ${esc(h.chip.toUpperCase())})`:"",other=chipOff(k,c,h);
        if(other)return `<p class="msg"><b>${name}${chip}:</b> ${other}${r&&r.error?`<br><span class="t-HIGH">Its build failed: ${esc(r.error)}</span>`:""}</p>`;
        return `<p class="msg"><b>${name}${chip}:</b> ${c?`newest build <b>${esc(c.build)}</b> (${(c.size/1024|0)} KB)`:"no build yet"}${h?`; it ran <b class="${c&&h.have===c.build?"":"t-LOW"}">${esc(h.have||"?")}</b> when the main board last checked (${esc(when(h.at))})${c&&h.have===c.build?", current":c?", passed on at the next arrival":""}`:"; not seen yet (the main board reports it once the board is connected)"}${h&&h.bad?`. <span class="t-HIGH">Build ${esc(h.bad)} did not take on it and is skipped.</span>`:""}${r&&r.error?`<br><span class="t-HIGH">Its build failed: ${esc(r.error)}</span>`:""}.</p>`;}).join("")}</div>
-   <div class="card"><b>Arrivals home</b>${help(`How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
+   <div class="card"><b>Arrivals home</b>${clearBar("arrivals")}${help(`How long each sync took, stage by stage. <b>Waited</b> = from first hearing your Wi-Fi to starting
    to join (it waits 3 s, longer while a POLICE alert is on or you're still moving). <b>Joined</b> = joining took (direct = straight to the strongest
    access point; scan = it had to search every channel; then "connect" = the access point accepted it, "address" = getting an IP address from the router). <b>Upload</b> = sending the logs. <b>Update</b> = the last firmware download. <b>Where</b> = where the GPS put the board when it started joining:
    inside the home area, "near" (250&ndash;500 ft from the home spot) or no fix yet, and how far from the home spot.
@@ -375,17 +378,17 @@ async board(){
     <td>${a.update_ms!=null?sec(a.update_ms)+' <span class="msg">'+Math.round((a.update_bytes||0)/1024)+" KB</span>":""}</td>
     <td>${esc(a.area==="nofix"?"no GPS fix":a.area||"")} <span class="msg">${a.home_m!=null?dist(a.home_m):""}</span></td>
     <td class="${a.loop_stack!=null&&a.loop_stack<STACK_LOW?"t-HIGH":""}">${a.loop_stack!=null?(a.loop_stack/1024).toFixed(1)+" KB":""}</td></tr>`).join("")}</tbody></table></div>`
-   :'<p class="msg">None yet. (Reported from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Home Wi-Fi log</b>${help(`What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
+   :none("arrivals","None yet. (Reported from this firmware version on.)")}</div>
+   <div class="card"><b>Home Wi-Fi log</b>${clearBar("homelog")}${help(`What the board decided about your Wi-Fi at home, newest first, kept on the board through power cuts
    and sent on the next arrival: when it started <b>joining</b> and why, why it was <b>not joining</b> while your Wi-Fi was in view, when it <b>left</b>
    and why. <b>home</b> = how far from the home spot (GPS), <b>wifi</b> = your Wi-Fi's signal, drive = boot number. If it didn't sync by itself, this says why.`)}
    ${hl.length?`<div class="scroll"><table><tbody>${hl.slice(0,40).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/not joining/.test(r.line)?"t-LOW":/browned|crashed|locked/.test(r.line)?"t-HIGH":""}">${esc(named(r.line))}</td></tr>`).join("")}</tbody></table></div>`
-   :'<p class="msg">Nothing yet. (Sent on arrival from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Crashes and power dips</b>${help(`Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
+   :none("homelog","Nothing yet. (Sent on arrival from this firmware version on.)")}</div>
+   <div class="card"><b>Crashes and power dips</b>${clearBar("resets")}${help(`Restarts the board didn't choose, newest first: <b>CRASH</b> or <b>FROZE</b> is a firmware
    problem (tell Claude, with the line); <b>POWER DIPPED</b> means the car's USB supply sagged (a better charger or cable fixes it). Drive = boot number.`)}
    ${rs.length?`<table><tbody>${rs.slice(0,15).map(r=>`<tr><td class="msg">${esc(r.uploaded)}</td><td class="mono ${/CRASH|FROZE/.test(r.line)?"t-HIGH":/POWER/.test(r.line)?"t-LOW":""}">${esc(named(r.line))}</td></tr>`).join("")}</tbody></table>`
-   :'<p class="msg">None reported. (Sent on arrival from this firmware version on.)</p>'}</div>
-   <div class="card"><b>Capture health</b>${help(`Per drive, from power-on. <b>Target</b> drops are frames from matching devices
+   :none("resets","None reported. (Sent on arrival from this firmware version on.)")}</div>
+   <div class="card"><b>Capture health</b>${clearBar("drops")}${help(`Per drive, from power-on. <b>Target</b> drops are frames from matching devices
    that were lost (they can delay or miss an alert); <b>background</b> drops only thin out marks and samples; "phone adverts held back" = phone / earbud / tag adverts that waited while the queue was busy (everything else went first). <b>Cut off</b> = frames too long to
    read whole (anything past the limit can't match). <b>Fullest queue</b> = how close the board's busiest buffer came to overflowing
    (<span class="t-HIGH">red</span> = it was full). <b>Pushed out</b> = tracked devices dropped because too many were in range. <b>Table full</b> = heard devices pushed out of the board's recent table while still recent (a crowd bigger than the table: tell Claude). <b>Bluetooth</b> = whether it was scanning at all
@@ -403,7 +406,7 @@ async board(){
     <td class="${d.recent_evicted?"t-LOW":""}">${d.recent_evicted||""}</td>
     <td class="${d.ble==="off"?"t-HIGH":""}">${d.ble==="off"?"OFF":esc(d.ble||"")}</td><td>${d.ble?`${d.ble_ext} / ${d.ble_coded}`:""}</td>
     <td>${helperCell(d)}</td></tr>`).join("")}</tbody></table></div>`
-   :'<p class="msg">Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)</p>'}</div>
+   :none("drops","Nothing recorded yet. (From this firmware version on, every mark and sample carries these numbers.)")}</div>
    <div class="card"><b>Wi-Fi channels heard</b>${help(`Networks by the channel they say they're on, and how many were only caught while the board
    listened on a neighbouring channel ("off-centre"). 2.4 GHz: the main board stops on 1, 3, 6, 9 and 11; many devices on 2, 4, 5, 7, 8 or 10 with few caught would say the plan misses them. 5 GHz (36 and up, three-board build): the 5 GHz board cycles 36-48 and 149-165, at 120 ms a stop, plus one radar channel (52-144) after every round, and revisits a target's channel when the main board asks.`)}
    ${chs.length?`<div class="scroll"><table><tbody><tr><td class="msg">channel</td>${chs.map(c=>`<td><b>${c.channel}</b></td>`).join("")}</tr>
@@ -853,7 +856,29 @@ function chipOff(k,c,h){
 // The main task's stack is 20 KB and a healthy board keeps 10 KB or more of it free. Under 2 KB, the
 // next thing that needs a little more restarts the board (it did, at 8 KB, going into home mode).
 const STACK_LOW=2048;
+// The Board tab's lists can be cleared (api/cleared): the receiver marks the rows that were, and they
+// are neither listed nor counted as problems, here and on Home. "show cleared" lists them again.
+let boardLists={};            // the four lists as they came, cleared rows included
+const showCleared=new Set();  // lists showing their cleared rows, until the page is loaded again
+const uncleared=rows=>(rows||[]).filter(r=>!r.cleared);
+const noTrouble=(...lists)=>`no ${lists.some(l=>uncleared(l).length<l.length)?"new ":""}crashes, power dips or lost frames lately`;
+function clearBar(k){const l=boardLists[k],fresh=uncleared(l).length,on=showCleared.has(k);
+  return (fresh?` <button class="b" data-clear="${k}" title="Hide what is in this list now, on every device. Nothing is erased.">clear</button>`:"")
+   +(fresh<l.length?` <button class="b" data-showcleared="${k}">${on?"hide":"show"} cleared</button>${on?` <button class="b" data-restore="${k}">bring back</button>`:""}`:"")}
+document.addEventListener("click",async ev=>{const b=ev.target.closest("[data-clear],[data-showcleared],[data-restore]");if(!b)return;
+  const {clear,showcleared:k,restore}=b.dataset;b.disabled=true;
+  try{
+   if(k)showCleared.has(k)?showCleared.delete(k):showCleared.add(k);
+   else if(restore){await post("api/cleared",{restore:[restore]});showCleared.delete(restore)}
+   else{const upto={};      // as far as this page shows: what has been uploaded since is not cleared unseen
+    for(const n of clear.split(" ")){const rows=uncleared(boardLists[n]);if(!rows.length)continue;
+     upto[n]=n==="drops"?rows.reduce((o,r)=>{const c=Math.floor(r.drive/CAR_SPAN);o[c]=Math.max(o[c]||0,r.drive);return o},{})
+      :rows.reduce((m,r)=>r.id>m?r.id:m,"");showCleared.delete(n)}
+    await post("api/cleared",{clear:upto})}
+   delete loaded.home;await LOADERS.board();applySearch()}
+  catch(err){b.disabled=false;alert("Not changed: "+err.message)}});
 function boardProblems(fw,dr,rs,hl,ar){
+  [dr,rs,hl,ar]=[dr,rs,hl,ar].map(uncleared);
   const out=[],cur=fw.current,bd=fw.board,b=fw.builder,recent=s=>{const d=new Date((s||"").slice(0,10)+"T12:00:00");return !isNaN(d)&&(Date.now()-d)<7*864e5};
   if(bd&&bd.bad)out.push({bad:1,html:`The board went back to its previous firmware (build ${esc(bd.bad)} ${bd.bad_why==="no_home"?"never reached the receiver at home":"crashed after installing"}).`});
   if(b&&b.error)out.push({bad:1,html:`Builder error: ${esc(b.error)}`});

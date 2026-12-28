@@ -397,7 +397,7 @@ TOOLS = [
     ("moving_devices", t_moving, "Devices heard in several places far apart (vehicles), and ones that travelled "
      "with the owner.", {"limit": INT}),
     ("board_health", t_health, "Capture health per drive (lost frames, cut-off frames, queue peaks, Bluetooth), "
-     "Wi-Fi channels heard, crashes / power dips, and arrival timings.", {"limit": INT}),
+     "Wi-Fi channels heard, crashes / power dips, and arrival timings. cleared = the owner has cleared it from the Board tab (old, dealt with).", {"limit": INT}),
     ("home_wifi_log", t_homelog, "The board's home Wi-Fi decisions, newest first: joining, why it waited, "
      "leaving, locks.", {"limit": INT}),
     ("export_drives", t_export, "The raw log text for some drives (marks, everything heard, alert journal, "

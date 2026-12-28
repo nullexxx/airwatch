@@ -5,17 +5,16 @@
  * serial monitor at 115200 (USB) and leave it on the desk or in the car.
  *
  * It alternates 30 s of the main board's current Bluetooth listening time
- * (30 ms of every 120 = 25 %) with 30 s of listening all the time (100 %),
+ * (45 ms of every 120 = 38 %) with 30 s of listening all the time (100 %),
  * and after each pair prints how much more the full-time board heard. That
  * is the case for giving Bluetooth its own board.
  *
  * Both halves use the road firmware's own numbers (they are copied below:
- * change them there, change them here). With long range on ('c') that is 45
- * of every 120 ms for the main board and 50 of every 100 per radio mode for
+ * change them there, change them here). With long range on ('c') that is 22
+ * of every 120 ms per radio mode for the main board and 50 of every 100 for
  * the Bluetooth board; this sketch used to keep 30 and 120-of-120 for both,
  * which neither board does. build_opt.h has the Bluetooth board's advert
- * buffers (24) for both halves; the main board has the library's 8, so in a
- * crowded place the "like today" half is, if anything, flattered.
+ * buffers (24) for both halves; the main board has the same number.
  *
  * Build like the main firmware: esp32 core 3.3.13, NimBLE-Arduino 2.6.0,
  * board "XIAO_ESP32S3". BLE 5 is switched on by build_opt.h in this folder.
@@ -40,8 +39,8 @@
 constexpr uint32_t PERIOD_MS          = 30000;   // length of each A/B half
 // main board today, radio shared with Wi-Fi (airwatch_v2: BLE_SCAN_INTERVAL_MS, BLE_SCAN_WINDOW_MS, BLE_SCAN_WINDOW_CODED_MS)
 constexpr uint16_t SHARED_INTERVAL_MS     = 120;
-constexpr uint16_t SHARED_WINDOW_MS       = 30;
-constexpr uint16_t SHARED_WINDOW_CODED_MS = 45;  // with long range on
+constexpr uint16_t SHARED_WINDOW_MS       = 45;
+constexpr uint16_t SHARED_WINDOW_CODED_MS = 22;  // with long range on: for each of the two radio modes
 // dedicated board (airwatch_bt: SCAN_INTERVAL_MS, SCAN_WINDOW_MS, SCAN_WINDOW_BOTH_MS)
 constexpr uint16_t FULL_INTERVAL_MS       = 100;
 constexpr uint16_t FULL_WINDOW_MS         = 100;

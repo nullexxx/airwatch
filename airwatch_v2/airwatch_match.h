@@ -4,6 +4,7 @@
 // server/fleet.py must agree with it: server/test_smoke.py checks that).
 // Moved here unchanged from airwatch_v2.ino. Plain C++: no Arduino calls.
 #pragma once
+#include <ctype.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -233,7 +234,8 @@ const IgnoredSSIDTarget ignoredSsidTargets[] = {
   {"BURGER HAVEN", MATCH_PREFIX, FLEET_BUSINESS},
   {"OEMS",      MATCH_PREFIX,    FLEET_COMMERCIAL},  // "OEMS Plumcase": a "nothing" press (drive 204)
   {"CLUB DEMONSTRATION", MATCH_PREFIX, FLEET_BUSINESS},   // in-store demo staff
-  {"H&R BLOCK", MATCH_PREFIX,    FLEET_BUSINESS}
+  {"H&R BLOCK", MATCH_PREFIX,    FLEET_BUSINESS},
+  {"WALMART",   MATCH_PREFIX,    FLEET_BUSINESS}     // "Walmartwifi", from Zebra access points (drive 297)
 };
 constexpr size_t NUM_IGNORED_SSID_TARGETS = sizeof(ignoredSsidTargets) / sizeof(ignoredSsidTargets[0]);
 
@@ -298,6 +300,21 @@ static inline bool isFireSearchName(const char* ssid) {
   if (!ssid) return false;
   for (const char* p : fireSearchPrefixes)
     if (strncmp(ssid, p, strlen(p)) == 0) return true;
+  return false;
+}
+
+// Zebra scanners are police ticket printers' and shop staff's alike. One that
+// searches for its company's own network says whose it is: a uniform service's
+// ("CintasHandheld", drive 1000056, Dec 2026). Its MAYBE is silent, still logged.
+// Only for a device with Zebra's address: anyone's phone may know a shop's Wi-Fi.
+const char* const scannerSearchPrefixes[] = {"CINTAS", "WALMART"};
+static inline bool storeScannerAsks(const char* label, const char* name) {
+  if (!label || !name || strcmp(label, "Zebra Device") != 0) return false;
+  for (const char* p : scannerSearchPrefixes) {
+    size_t i = 0;
+    while (p[i] && toupper(static_cast<unsigned char>(name[i])) == p[i]) ++i;
+    if (!p[i]) return true;
+  }
   return false;
 }
 

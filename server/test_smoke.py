@@ -647,6 +647,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert a0["join_ms"] == 2400 and a0["fast"] and a0["upload_ms"] == 8200 and a0["update_ms"] == 21000
     assert a0["area"] == "near" and a0["home_m"] == 112 and a0["loop_stack"] == 13060
 
+    # a board with a full record to send reports before it and after it: one row, and what was cut short is said
+    def _arr(drive, more):
+        q = urllib.request.Request(base + f"/upload?kind=arrival&drive={drive}", method="POST", headers={"X-AirWatch-Token": "t0ken"},
+                                   data=f"drive={drive} heard_to_join_start=3100 join=900 fast=1 rssi=-61 ch=6 {more}\n".encode())
+        assert urllib.request.urlopen(q).read().startswith(b"OK ")
+        return [a for a in json.loads(get("/api/arrivals")[1]) if 10 <= a["drive"] <= 12]    # (drive 9 is of the same second)
+    ar = _arr(10, "upload=900 bytes=60000 id=5000 left=2500000 last_update=9000 last_update_bytes=1500000")
+    assert len(ar) == 1 and ar[0]["big"] == "waiting" and ar[0]["left"] == 2500000 and ar[0]["upload_ms"] == 900
+    ar = _arr(11, "upload=700 bytes=50000 id=6000 left=3000000")                 # cut short again
+    assert [a["big"] for a in ar[:2]] == ["waiting", "waiting"]
+    ar = _arr(11, "upload=20000 bytes=3050000 id=6000 left=0")                   # ... or not: the second report
+    assert len(ar) == 2 and ar[0]["upload_ms"] == 20000 and ar[0]["big"] is None and ar[0]["left"] == 0, ar[:2]
+    assert ar[1]["drive"] == 10 and ar[1]["big"] == "sent" and ar[1]["update_ms"] == 9000    # it came with the later one
+    ar = _arr(12, "upload=700 bytes=50000 id=6000 left=10 last_update=8000")
+    ar = _arr(12, "upload=800 bytes=50010 id=6000 left=0")
+    assert len(ar) == 3 and ar[0]["update_ms"] == 8000 and ar[0]["big"] is None        # only the first said it
+    assert "big" in a0 and a0["big"] is None and a0["left"] is None                         # an older board says nothing
+
     # crash log upload, shown on the Overview
     req = urllib.request.Request(base + "/upload?kind=resets&drive=9", data=b"drive=9 time=2026-11-29T10:00:00Z POWER DIPPED (brownout)\n",
                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})
@@ -2284,6 +2302,9 @@ assert [l["shown"] for l in _pl] == [None, None, None, True, False], _pl     # s
 _pa = logparse.parse_alerts('A drive=1 up=5 tier=LOW src=WIFI mac=00:30:44:70:00:01 best=-70 hushed=stopped why=[PRF_LO|]\n'
                             'A drive=1 up=9 tier=LOW src=WIFI mac=00:30:44:70:00:02 best=-70 sound=off why=[PRF_LO|]\n')
 assert [(a["hushed"], a["sound_off"]) for a in _pa] == [(True, False), (False, True)]
+assert [a["hushed"] for a in logparse.parse_alerts("".join(
+    f'A drive=1 up={i} tier=LOW src=WIFI mac=00:30:44:70:00:0{i} best=-70{h} why=[PRF_LO|]\n'
+    for i, h in enumerate((" hushed=burst", " hushed=radio", ""))))] == [True, True, False]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     os.environ["AIRWATCH_DB"] = os.path.join(d, "r2.db")
     day = os.path.join(d, "2026-12-10")

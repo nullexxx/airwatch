@@ -20,6 +20,53 @@
 #include <cstdint>
 #include <cstring>
 
+// Why a beep was held back: the journal's hushed= (server/logparse.py reads it).
+enum HushWhy : uint8_t { HUSH_STOPPED = 0, HUSH_BURST = 1, HUSH_RADIO = 2 };
+static const char* hushWhyText(uint8_t why) {
+  return why == HUSH_BURST ? "burst" : why == HUSH_RADIO ? "radio" : "stopped";
+}
+
+// ---- One beep for a yard full of the same thing ----
+// Passing a fleet's yard or a store, one MAYBE after another beeped: 19 CalAmp
+// trackers in 17 s, and 6 Zebra scanners in 3 s, on drive 297 (Dec 2026). The
+// first beeps; more of the same kind within BURST_GAP_MS of the last one do
+// not. Only the two kinds that come in crowds; routers and everything police-
+// specific beep one by one. All are shown and logged. A new beep is due once
+// BURST_MAX_MS have passed since the last one heard, so a long queue of trucks
+// is not silent for good. The caller never asks for POLICE.
+constexpr uint32_t BURST_GAP_MS = 20000;
+constexpr uint32_t BURST_MAX_MS = 120000;
+struct BurstRecord { uint32_t beepAt, lastAt; uint8_t tier; bool used; };
+struct BurstMemory { BurstRecord r[2]; };
+static int burstKind(const char* label) {
+  if (!label) return -1;
+  return strcmp(label, "CalAmp fleet unit?") == 0 ? 0 : strcmp(label, "Zebra Device") == 0 ? 1 : -1;
+}
+// A new alert of this kind: hold its beep back? (Then it keeps the burst going.)
+static bool burstHolds(BurstMemory& m, const char* label, uint32_t now, uint8_t tier) {
+  const int k = burstKind(label);
+  if (k < 0) return false;
+  BurstRecord& r = m.r[k];
+  if (!r.used || r.tier < tier) return false;            // a MINOR tick never holds back a MAYBE
+  if (now - r.lastAt >= BURST_GAP_MS || now - r.beepAt >= BURST_MAX_MS) return false;
+  r.lastAt = now;
+  return true;
+}
+// One of this kind has really beeped.
+static void burstNote(BurstMemory& m, const char* label, uint32_t now, uint8_t tier) {
+  const int k = burstKind(label);
+  if (k >= 0) m.r[k] = BurstRecord{now, now, tier, true};
+}
+
+// ---- One beep per router ----
+// Has this other radio of the same router (macsAreSiblings: the caller looks)
+// beeped for both? A router's 2.4 and 5 GHz radios, or its two networks, each
+// used to beep. Only one heard this encounter that really sounded, at least as
+// seriously; one held back itself has not spoken for anybody.
+static bool radioSpoke(bool sounded, bool heldBack, uint8_t itsTier, uint8_t tier, uint32_t silentMs, uint32_t gapMs) {
+  return sounded && !heldBack && itsTier >= tier && silentMs < gapMs;
+}
+
 constexpr uint32_t HUSH_WINDOW_MS   = 15UL * 60UL * 1000UL;
 constexpr float    HUSH_RADIUS_M    = 300.0f;   // ~1,000 ft
 constexpr int      HUSH_STRONGER_DB = 10;

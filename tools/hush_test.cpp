@@ -203,6 +203,47 @@ int main() {
     check(!beepBarAtEnd(true, true, false, true), true, "held back: never counts at the end");
     check(!beepBarWhileHeard(false, false, false), true, "no alert: does not count");
   }
+  {  // one beep for a yard: drive 297's 19 CalAmp trackers in 17 s, then 6 Zebra scanners in 3 s
+    BurstMemory m{};
+    const char* C = "CalAmp fleet unit?"; const char* Z = "Zebra Device";
+    auto pass = [&](const char* label, uint32_t t, uint8_t tier = MAYBE) {   // true = it beeped
+      if (burstHolds(m, label, t, tier)) return false;
+      burstNote(m, label, t, tier);
+      return true;
+    };
+    int beeps = 0;
+    for (uint32_t i = 0; i < 19; ++i) beeps += pass(C, 100 * S + i * 900);
+    for (uint32_t i = 0; i < 6; ++i)  beeps += pass(Z, 110 * S + i * 500);
+    check(beeps == 2, true, "one beep per kind");
+    check(pass(C, 100 * S + 18 * 900 + 19 * S), false, "19 s after the last one: still the same crowd");
+    check(pass(C, 100 * S + 18 * 900 + 40 * S), true, "20 s or more after the last one: a new one");
+    check(pass("Cradlepoint GW", 200 * S), true, "a router");
+    check(pass("Cradlepoint GW", 201 * S), true, "routers are not grouped");
+    check(pass(nullptr, 202 * S), true, "no label");
+  }
+  {  // a crowd that never ends is not silent for good; a MINOR tick never holds back a MAYBE
+    BurstMemory m{};
+    burstNote(m, "Zebra Device", 0, MINOR);
+    check(burstHolds(m, "Zebra Device", 1 * S, MAYBE), false, "a MAYBE after a tick");
+    burstNote(m, "Zebra Device", 1 * S, MAYBE);
+    check(burstHolds(m, "Zebra Device", 2 * S, MINOR), true, "a tick after a MAYBE");
+    int held = 0;
+    uint32_t t = 2 * S;
+    while (burstHolds(m, "Zebra Device", t, MAYBE)) { ++held; t += 10 * S; }
+    check(held > 5 && t - 1 * S >= BURST_MAX_MS && t < 3 * M, true, "a new beep after two minutes");
+    BurstMemory w{};
+    burstNote(w, "Zebra Device", 0xFFFFF000u, MAYBE);
+    check(burstHolds(w, "Zebra Device", 1 * S, MAYBE), true, "across the clock wrap");
+  }
+  {  // one beep per router
+    check(radioSpoke(true, false, MAYBE, MAYBE, 2 * S, 30 * S), true, "its other radio beeped");
+    check(radioSpoke(false, false, MAYBE, MAYBE, 2 * S, 30 * S), false, "its other radio made no sound");
+    check(radioSpoke(true, true, MAYBE, MAYBE, 2 * S, 30 * S), false, "its other radio is held back itself");
+    check(radioSpoke(true, false, MINOR, MAYBE, 2 * S, 30 * S), false, "its other radio only ticked");
+    check(radioSpoke(true, false, MAYBE, MAYBE, 30 * S, 30 * S), false, "its other radio is long gone");
+    check(std::strcmp(hushWhyText(HUSH_BURST), "burst") == 0 && std::strcmp(hushWhyText(HUSH_RADIO), "radio") == 0 &&
+          std::strcmp(hushWhyText(0), "stopped") == 0, true, "the journal's words (server/logparse.py)");
+  }
   if (wrong) { std::printf("%d wrong\n", wrong); return 1; }
   std::printf("no repeat beeps while stopped: drive 240's stop gives 2 beeps instead of 5; every edge case right\n");
   return 0;

@@ -68,7 +68,8 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   - A router answering an Axon device the board did not hear itself is POLICE
     too (the Axon may be farther away than the signal suggests). Traffic to any
     other police maker's device is MAYBE.
-  - **MINOR (ECHO):** traffic addressed to other matching devices, and drones: the
+  - **MINOR (ECHO):** traffic addressed to other matching devices, WNC addresses
+    (once listed as possible Axon gear, never at a police sighting), and drones: the
     Remote ID most drones must broadcast (Wi-Fi and Bluetooth), and Skydio's
     addresses. One tick only, since hobby drones count too.
 - **Proximity heartbeat.** For POLICE targets it ticks faster as the signal
@@ -96,6 +97,13 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   new-alert sound again. The rule is
   in `airwatch_v2/airwatch_hush.h`, tested on a PC by `tools/hush_test.cpp`
   (the tracker's own small rules: `airwatch_track.h`, `tools/track_test.cpp`).
+- **One beep for a crowd, and per router.** Passing a fleet's yard or a store,
+  only the first CalAmp tracker or Zebra scanner beeps; more of the same kind
+  within 20 seconds of the last do not (a new beep is due after two minutes).
+  A router's second radio or network does not beep once the first has. All of
+  them still show and are logged (`hushed=burst`, `hushed=radio`), and POLICE
+  is never held back. Zebra scanners that search for a store's or uniform
+  company's own network ("CintasHandheld") are silent and logged as quiet.
 - **Cruiser cluster.** MAYBE devices from two or more different roles in range
   at once (an in-vehicle router, a Motorola/Harris radio, a Toughbook or dock,
   a camera, lights / siren (Federal Signal), or radar / a plate reader) bring the MAYBE heartbeat back while they're around, and
@@ -467,6 +475,9 @@ home Wi-Fi.
   board only deletes its copy if both match.
 - If the receiver is down or the transfer breaks, the logs stay on the board and
   are sent first on the next arrival.
+- The small logs go first, then the arrival report and the update check, and the
+  full record (most of the bytes) last. If the power goes in the middle of it,
+  the Board tab's **Arrivals home** says so, with how much is still on the board.
 - The screen shows `UPLOADED`, or `UPLOAD FAIL` with two long beeps. `full
   record kept` under `UPLOADED` means the receiver is too old to take it.
 - Nothing new since the last upload (no marks, alerts, samples, full record or

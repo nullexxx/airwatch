@@ -75,6 +75,15 @@ static Result decode(const std::vector<uint8_t>& z, size_t chunk) {
 }
 
 int main() {
+  {  // the checksum the receiver compares uploads by: zlib's, whole or in pieces
+    const uint8_t* t = reinterpret_cast<const uint8_t*>("123456789");
+    assert(crc32Update(0, t, 9) == 0xCBF43926u);
+    assert(crc32Update(crc32Update(0, t, 4), t + 4, 5) == 0xCBF43926u && crc32Update(0, t, 0) == 0);
+    std::mt19937 r(3);
+    std::vector<uint8_t> b(70000);
+    for (uint8_t& x : b) x = static_cast<uint8_t>(R(r));
+    assert(crc32Update(0, b.data(), b.size()) == mz_crc32(MZ_CRC32_INIT, b.data(), b.size()));
+  }
   std::mt19937 rnd(7);
   std::vector<std::string> plain;
   std::vector<std::vector<uint8_t>> enc;

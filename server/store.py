@@ -816,6 +816,7 @@ LABELS = {
     "Panasonic": ("Panasonic device (laptop, TV, camera or other)", "unknown", True),
     "Mobile Terminal": ("Mobile data terminal", "vehicle", False),
     "Govt laptop": ('Laptop searching for "govt"', "either", True),
+    # no longer alerts; the name stays for alerts already logged (Dec 26 to 28, 2026)
     "Axon-searched net?": ("Network that Axon devices searched for", "either", True),
     "Zebra Device": ("Zebra handheld / printer", "either", True),
     "Havis Dock": ("Vehicle laptop dock", "vehicle", False), "Gamber-Johnson": ("Vehicle laptop mount", "vehicle", False),

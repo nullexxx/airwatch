@@ -564,7 +564,8 @@ constexpr size_t BLE_QUEUE_SIZE               = 24;
 // 1536 (was 1024, before that 512): 53 of 64 presses still had longer frames cut
 // (ie_over, up to 21 a press), and WPS - where a laptop's maker and model are -
 // often sits at the end. ~0.5 KB more per waiting frame (the queue is in PSRAM).
-// The 5 GHz board's frames stay at its link limit (LINK_MAX_PAYLOAD).
+// The 5 GHz board's frames stay at its link limit (LINK_MAX_PAYLOAD): it sends at
+// most 1032 bytes of elements, so they never count in ie_over. Its own c5_cut does.
 constexpr size_t RAW_IE_MAX                   = 1536;
 // Preserve up to four trailer bytes so application-side parsing can decide
 // whether the ESP-IDF delivery included an FCS instead of discarding it early.
@@ -5105,13 +5106,14 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
           homeBeaconRssi = header.rssi;
           bump(homeBeaconCount);
           // Keep the strongest; forget it after 5 s so a fading one is replaced.
-          // The hop channel can hear a neighbour channel faintly, but the
-          // strongest copy is on the real one (and the join falls back anyway).
+          // The hop channel can hear a neighbour channel, so the channel to join
+          // on is the one the beacon names (DS element), when it names one.
           const uint32_t t = millis();
           portENTER_CRITICAL(&homeBestMux);
           if (header.rssi > homeBestRssi || (t - homeBestAt) > 5000UL) {
             memcpy(const_cast<uint8_t*>(homeBestBssid), header.addr2, 6);
-            homeBestChannel = header.channel;
+            homeBestChannel = (parsed.dsChannel >= 1 && parsed.dsChannel <= 14) ? parsed.dsChannel
+                                                                                : header.channel;
             homeBestRssi    = header.rssi;
             homeBestAt      = t;
           }

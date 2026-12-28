@@ -198,6 +198,14 @@ int main() {
     CHECK(label(r) == "PocketJet printer" && strcmp(r.wpsText, "Brother PJ-773") == 0 && r.wpsStart == -1);
     r = parse(p2p("Somebody's phone"));
     CHECK(!r.wpsMatch && r.structurallyComplete);
+    r = parse(p2p("MotorolaAP"));                                  // a home cable modem's name, as in WPS
+    CHECK(!r.wpsMatch);
+    r = parse(wps(wpsAttr(0x1021, "Motorola") + wpsAttr(0x1023, "SBG6700AC")) + p2p("Motorola gateway"));
+    CHECK(!r.wpsMatch);
+    r = parse(p2p("Motorola APX"));                                // any other Motorola still counts
+    CHECK(label(r) == "Motorola Device HW");
+    r = parse(wps(wpsAttr(0x1023, "SBG6700AC")) + p2p("Getac"));   // only the Motorola match is left out
+    CHECK(label(r) == "Getac System HW");
     Bytes cut = p2p("Brother PJ-773");
     cut[1] = static_cast<uint8_t>(cut[1] - 3);                     // the element ends inside the name
     cut.resize(cut.size() - 3);

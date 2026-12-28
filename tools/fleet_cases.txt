@@ -50,6 +50,9 @@ brUqab5Yethe              | none   | none   | fixed routers, probably the county
 COVA-EMS VASP             | maybe  | maybe  |
 STATE_POLICE_BUS          | police | police |
 Sheriff Unit 12           | maybe  | maybe  |
+GRTC-Radio                | maybe  | maybe  | on a marked Henrico PD truck (drive 73)
+GRTC-Radio-5G             | maybe  | maybe  | the same name with a suffix
+GRTC-Radio2               | maybe  | maybe  |
 # --- lookalikes the rules catch today: kept. Silencing only stops alerts a device would give on
 #     weak evidence (a router maker); at a shop or a restaurant those would be false alarms anyway,
 #     and a police name in the same network name still wins.

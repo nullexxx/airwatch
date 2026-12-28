@@ -36,7 +36,7 @@ SSID_TARGETS = [
     ('M-RADIOCONFIG', 'Motorola RadioCfg', 'maybe', 'prefix'),
     ('STATE_POL', 'State Police', 'maybe', 'prefix'),
     ('GRTC-MT', 'GRTC/Henrico unit', 'maybe', 'prefix'),
-    ('GRTC-RADIO', 'GRTC/Henrico unit', 'maybe', 'exact'),
+    ('GRTC-RADIO', 'GRTC/Henrico unit', 'maybe', 'prefix'),
     ('IBR6', 'Cradlepoint IBR', 'maybe', 'prefix'),
     ('IBR9', 'Cradlepoint IBR', 'maybe', 'prefix'),
     ('IBR1', 'Cradlepoint IBR', 'maybe', 'prefix'),

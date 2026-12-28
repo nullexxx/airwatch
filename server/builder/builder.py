@@ -179,7 +179,7 @@ _TEXT = frozenset(
     "UPLOAD_URL UPLOAD_TOKEN HOME_STATIC_IP HOME_GATEWAY HOME_SUBNET HOME_DNS QUIET_ROUTERS CAR_NAME UPDATE_KEY".split())
 # (UPDATE_KEY: the key updates are signed with, where a build has one.)
 # ... and the ones that are a number or a switch, where a number is no secret.
-_NUMERIC = re.compile(r"HOME_LAT|HOME_LON|AUTO_UPDATE|ALERT_SOUND|ENABLE_LINK|OLED_[A-Z0-9_]+")
+_NUMERIC = re.compile(r"HOME_LAT|HOME_LON|AUTO_UPDATE|ALERT_SOUND|ENABLE_LINK|BT_ACTIVE_SCAN|OLED_[A-Z0-9_]+")
 _QUOTED = rb'"((?:[^"\\]|\\.)*)"'
 # What "UTF-8 with BOM" puts before a file's first line. The compiler skips it;
 # the line-by-line reading here has to as well.

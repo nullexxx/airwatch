@@ -88,7 +88,7 @@ struct __attribute__((packed)) LinkStatus {
   uint32_t dropped;          // ... lost: link busy
   uint16_t freeHeapKb;
   uint8_t  channel;          // 5 GHz board: the channel it is on now (0 for Bluetooth)
-  uint8_t  flags;            // bit 0: Bluetooth long range on; bit 1: listening is running
+  uint8_t  flags;            // bit 0: Bluetooth long range on; bit 1: listening is running; bit 2: active scan running
   // version 3 on (a version-2 STATUS ends here; the main board reads these as 0):
   uint8_t  setup;            // 0 = every setup step worked; else the step that failed (LINK_SETUP_...)
   uint32_t cut;              // items sent cut short: Bluetooth adverts over 255 bytes, 5 GHz frames over the limit
@@ -136,9 +136,40 @@ struct __attribute__((packed)) LinkBleAdv {
   uint8_t addr[6];           // least-significant byte first, as NimBLE gives it
   uint8_t addrType;          // 0 public, 1 random (BLE_ADDR_PUBLIC / _RANDOM)
   int8_t  rssi;
-  uint8_t flags;             // bit 0: extended advert (BLE 5); bit 1: long range (Coded PHY)
+  uint8_t flags;             // LINK_ADV_...
   uint8_t len;               // payload bytes that follow
 };
+
+// LinkBleAdv.flags. A board from before the type was sent leaves LINK_ADV_TYPED
+// clear: its adverts are of unknown type, not "not scannable".
+constexpr uint8_t LINK_ADV_EXT      = 1;    // extended advert (BLE 5)
+constexpr uint8_t LINK_ADV_CODED    = 2;    // long range (Coded PHY)
+constexpr uint8_t LINK_ADV_CONN     = 4;    // it accepts connections
+constexpr uint8_t LINK_ADV_SCAN     = 8;    // it answers scan requests
+constexpr uint8_t LINK_ADV_DIRECTED = 16;   // meant for one device
+constexpr uint8_t LINK_ADV_REPLY    = 32;   // not an advert: its answer to our scan request (active scan only)
+constexpr uint8_t LINK_ADV_TYPED    = 64;   // the bits above say what it was
+
+// The event type of an advertising report as the Bluetooth controller gives it
+// (HCI LE Extended Advertising Report: bit 0 connectable, 1 scannable,
+// 2 directed, 3 scan response, 4 legacy) -> LINK_ADV_ bits.
+inline uint8_t linkAdvFlags(uint8_t props, bool coded) {
+  return static_cast<uint8_t>(LINK_ADV_TYPED | ((props & 16) ? 0 : LINK_ADV_EXT) | (coded ? LINK_ADV_CODED : 0) |
+                              ((props & 1) ? LINK_ADV_CONN : 0) | ((props & 2) ? LINK_ADV_SCAN : 0) |
+                              ((props & 4) ? LINK_ADV_DIRECTED : 0) | ((props & 8) ? LINK_ADV_REPLY : 0));
+}
+
+// The advert types as the logs name them (pdu=), one bit each so a device that
+// uses several has them all. 0 = not known, or a reply (which is no advert).
+constexpr const char* LINK_PDU_NAMES[] = {"ADV_IND", "ADV_SCAN_IND", "ADV_NONCONN_IND", "ADV_DIRECT_IND",
+                                          "EXT_CONN", "EXT_SCAN", "EXT_NONCONN"};
+constexpr uint8_t LINK_PDU_COUNT = sizeof(LINK_PDU_NAMES) / sizeof(LINK_PDU_NAMES[0]);
+inline uint8_t linkPduBit(uint8_t f) {
+  if (!(f & LINK_ADV_TYPED) || (f & LINK_ADV_REPLY)) return 0;
+  if (f & LINK_ADV_EXT) return (f & LINK_ADV_SCAN) ? 32 : (f & LINK_ADV_CONN) ? 16 : 64;
+  if (f & LINK_ADV_DIRECTED) return 8;
+  return (f & LINK_ADV_SCAN) ? ((f & LINK_ADV_CONN) ? 1 : 2) : 4;
+}
 
 struct __attribute__((packed)) LinkWifiHdr {
   uint8_t  channel;
@@ -154,6 +185,7 @@ struct __attribute__((packed)) LinkWifiHdr {
 // LinkConfig.flags (a board that does not know a bit ignores it)
 constexpr uint8_t LINK_CFG_BT_CODED = 1;   // Bluetooth long range (Coded PHY) on
 constexpr uint8_t LINK_CFG_FAST     = 2;   // driving fast: devices are in range for a few seconds only
+constexpr uint8_t LINK_CFG_BT_ACTIVE = 4;  // Bluetooth board: ask scannable devices for their extra data (BT_ACTIVE_SCAN)
 
 struct __attribute__((packed)) LinkConfig {
   uint8_t flags;             // LINK_CFG_...

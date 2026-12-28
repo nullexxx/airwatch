@@ -1186,6 +1186,22 @@ int main() {
     check(k.len == KEPT_ADVERT_LEN && k.total == 100, true, "a long one is cut to what fits, and its length is kept");
   }
 
+  {   // active scan: what only a reply told us, and a reply that is no second hearing
+    KeptAdvert k{};
+    check(replyGain(k), REPLY_NONE, "nothing heard: nothing gained");
+    noteAdvertSource(k, true, 6);
+    check(replyGain(k), REPLY_ONLY, "only the reply matched");
+    noteAdvertSource(k, false, 2);
+    check(replyGain(k), REPLY_RAISED, "the advert matched as well, on something weaker");
+    noteAdvertSource(k, false, 6);
+    noteAdvertSource(k, true, 2);
+    check(replyGain(k), REPLY_NONE, "the advert says as much: nothing gained");
+    check(sameHearing(true, false, 3), true, "a reply right behind its advert: one hearing");
+    check(sameHearing(true, true, 0), false, "a reply that is the first thing that counts is a hearing");
+    check(sameHearing(true, false, REPLY_SAME_MS), false, "a reply on its own later is one too");
+    check(sameHearing(false, false, 3), false, "two adverts are two hearings");
+  }
+
   if (wrong) { std::printf("%d wrong\n", wrong); return 1; }
   std::puts("tracker rules and fleet neighbours: every case right");
   return 0;

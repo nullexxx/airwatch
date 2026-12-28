@@ -862,7 +862,7 @@ Three boards, one job each, managed as one device:
 | Board | Folder | Listens to | Also does |
 |---|---|---|---|
 | Main (XIAO ESP32-S3, PSRAM) | `airwatch_v2/` | 2.4 GHz Wi-Fi, full time | GPS, screen, button, alerts, logs, home sync, updates for all three |
-| Bluetooth (XIAO ESP32-S3, C3 or C6) | `airwatch_bt/` | Bluetooth LE, full time, passive | sends every advert to the main board |
+| Bluetooth (XIAO ESP32-S3, C3 or C6) | `airwatch_bt/` | Bluetooth LE, full time, passive (or active, if you switch it on) | sends every advert to the main board |
 | 5 GHz (XIAO ESP32-C5) | `airwatch_c5/` | 5 GHz Wi-Fi (36-48, 149-165 at 120 ms a stop, one radar channel after each round at any speed; revisits a target's channel when the main board asks) | sends what it hears to the main board |
 
 - **The helpers only listen and forward.** The main board runs what they send
@@ -881,8 +881,28 @@ Three boards, one job each, managed as one device:
   the two radio modes get 50 of every 100 ms each; if the radio refuses that,
   it falls back to regular only, full time, and `link` says so. Every mark
   records `bt_long_range=on/off` (running, not just asked for). Not heard:
-  scan responses (they need a request sent, and AirWatch never transmits) and
+  scan responses, unless the active scan is on (next point), and
   Bluetooth Classic (none of these chips has a Classic radio).
+- **Active scan (off by default).** `#define BT_ACTIVE_SCAN 1` in `secrets.h`
+  makes the Bluetooth board ask every scannable device it hears for its extra
+  data (its scan response), as phones do: some devices give their name or
+  service only there. It then transmits, so nearby devices can notice it. It uses a random
+  address made anew at each start, never the chip's own; if that address cannot
+  be set it does not ask. The setting counts for every car built from that
+  `secrets.h`; `#define BT_ACTIVE_SCAN 0` in a car's file leaves that car out,
+  and a one-board car ignores it. Adverts are passed on the moment they arrive,
+  so alerts do not wait for an answer. The cost is listening time: up to about
+  0.85 ms for each question and answer, during which other adverts on that
+  channel are missed. If it will not start, the board scans passively and tries
+  again every minute. Marks record `bt_active_scan=on/off` (running, not just
+  asked for) and `bt_replies=`; a device's line has its answer as `rsp=` (`-` =
+  an empty one); an alert in the journal says `reply=only` when nothing in the
+  device's own adverts matched and `reply=raised` when they matched on something weaker.
+- **Every Bluetooth line says what kind of advert it was** (`pdu=`), with or
+  without the active scan, in one-board cars too: `ADV_IND` and `ADV_SCAN_IND`
+  can be asked for more, `ADV_NONCONN_IND` and `ADV_DIRECT_IND` cannot;
+  `EXT_SCAN`, `EXT_CONN` and `EXT_NONCONN` are the BLE 5 ones, of which only
+  `EXT_SCAN` can. A device that uses several has them all.
 - **Repeats are left out at the source.** The same device saying the same
   thing within 250 ms (Bluetooth) or within 0.2-1 s (5 GHz, by frame type) is
   sent once.

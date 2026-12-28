@@ -107,6 +107,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         f.write(_l.format(1) + "addr=random adv=02010607FF4D0341583031 tl=-89 why=[BLE_CID|]\n" +
                 _l.format(2) + "tl=-89 why=[BLE_CID|]\n" +
                 _l.format(3) + "addr=public adv=07FF4D0341583031 adv_len=90 why=[BLE_CID|]\n" +
+                _l.format(5) + "addr=random adv=05094158 reply=only why=[BLE_NAME|]\n" +
                 ALERTS + _l.format(4) + "addr=random adv=02010607FF4D\n")
     s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
     s.ingest_all()
@@ -116,8 +117,26 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert _j["2"]["advert"] is None and _j["6"]["advert"] is None
     assert _j["3"]["advert"]["full_len"] == "90" and _j["3"]["advert"]["addr"] == "public"
     assert _j["4"]["advert"] == {"addr": "random", "hex": "", "says": []}
+    assert _j["5"]["advert"]["reply"] == "only" and "reply" not in _j["1"]["advert"]   # found by active scanning
     assert s.device("F4:00:00:00:00:01")["alerts"][0]["advert"] == _j["1"]["advert"]
 print("the advert behind a Bluetooth alert: kept in the journal line and spelled out")
+
+# the advert types (pdu=) and scan answers (rsp=) of the full record reach the index; older lines have none
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    _day = os.path.join(d, "2026-12-29")
+    os.makedirs(_day)
+    with open(os.path.join(_day, "1_drive9_seen.log"), "w") as f:
+        f.write("#SEEN drive=9 n=1 uptime=400s lines=3 total=3 lost=0\n"
+                "BLE  F4:00:00:00:00:01 addr=random rssi=-80 secs=3 start=5s dur=9s best_at=7s adv=020106 pdu=ADV_IND,ADV_NONCONN_IND rsp=0409415831\n"
+                "BLE  F4:00:00:00:00:02 addr=random rssi=-80 secs=3 start=5s dur=9s best_at=7s adv=020106 pdu=ADV_SCAN_IND rsp=- phone=yes\n"
+                "BLE  F4:00:00:00:00:03 addr=random rssi=-80 secs=3 start=5s dur=9s best_at=7s adv=020106\n")
+    s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    s.ingest_all()
+    _r = {r["mac"][-1]: r for r in s.seen(drive=9)}
+    assert (_r["1"]["pdu"], _r["1"]["rsp"]) == ("ADV_IND,ADV_NONCONN_IND", "0409415831")
+    assert (_r["2"]["pdu"], _r["2"]["rsp"], _r["2"]["phone"]) == ("ADV_SCAN_IND", "-", 1)
+    assert _r["3"]["pdu"] is None and _r["3"]["rsp"] is None
+print("advert types and scan answers: in the full record")
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     day = os.path.join(d, "2026-11-26")

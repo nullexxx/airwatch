@@ -84,3 +84,10 @@
 // round; add OLED_FLIP 0 if yours is the right way up.
 // #define OLED_TALL        1
 // #define OLED_FLIP        0
+
+// Three-board build: 1 = the Bluetooth board asks the devices it hears for their
+// extra data (names and codes that are not in their adverts), as phones do. It
+// then transmits, under a random address made anew at each start. Off without
+// this line. It counts for every car built from this file: to leave one out, put
+// #define BT_ACTIVE_SCAN 0 in its cars/<name>.h.
+// #define BT_ACTIVE_SCAN   1

@@ -7,7 +7,10 @@
  * it had heard it itself. With this board running, the main board's own
  * Bluetooth scan is off and its Wi-Fi gets the radio all the time.
  *
- * It never transmits over the air: the scan is passive (no scan requests).
+ * By default it never transmits over the air: the scan is passive (no scan
+ * requests). Only when the main board's build says so (BT_ACTIVE_SCAN 1) does it
+ * ask scannable devices for their extra data, under a random address made
+ * anew at each start; the chip's own address is never sent.
  *
  * Any of the three XIAOs works, in the same spot with the same wires: the job
  * (one radio, two wires) needs little, and all three have a BLE 5 radio. The
@@ -43,6 +46,7 @@
   #error "more than 24 advert buffers can fill NimBLE's event queue (32) and block the Bluetooth controller"
 #endif
 #include <NimBLEDevice.h>
+#include <esp_random.h>
 
 #define HELPER_ROLE  LINK_ROLE_BT
 #define HELPER_NAME  "BT"
@@ -76,6 +80,7 @@ constexpr uint16_t SCAN_WINDOW_BOTH_MS  = 50;
 // presence and signal strength, and keeps a crowd of phones off the wire.
 constexpr uint32_t REPEAT_MS        = 250;
 constexpr uint32_t STALL_RESTART_MS = 30000;   // scanning but nothing heard this long: restart it
+constexpr uint32_t ACTIVE_RETRY_MS  = 60000;   // the active scan would not start: passive this long, then again
 
 static bool longRange = false;          // the main board's setting (CONFIG)
 static bool codedRefused = false;       // the radio would not scan long range: regular only
@@ -96,8 +101,13 @@ static uint32_t fnv(const uint8_t* p, size_t n, uint32_t h = 2166136261UL) {
   return h;
 }
 
-static bool isRepeat(const uint8_t* addr, const uint8_t* payload, size_t len, uint32_t now) {
-  uint32_t key = fnv(payload, len, fnv(addr, 6));
+// reply: an answer to a scan request is not a repeat of an advert with the same (or no) contents.
+static uint32_t repeatKey(const uint8_t* addr, bool reply, const uint8_t* payload, size_t len) {
+  return fnv(payload, len, fnv(addr, 6) ^ (reply ? 0x5CA45B5EUL : 0UL));
+}
+
+static bool isRepeat(const uint8_t* addr, bool reply, const uint8_t* payload, size_t len, uint32_t now) {
+  uint32_t key = repeatKey(addr, reply, payload, len);
   if (key == 0) key = 1;
   const size_t slot = key % REPEAT_SLOTS;
   if (repKey[slot] == key && now - repAt[slot] < REPEAT_MS) return true;
@@ -107,57 +117,140 @@ static bool isRepeat(const uint8_t* addr, const uint8_t* payload, size_t len, ui
 }
 
 // It did not go out (link busy): the next one is not a repeat.
-static void forgetRepeat(const uint8_t* addr, const uint8_t* payload, size_t len) {
-  uint32_t key = fnv(payload, len, fnv(addr, 6));
+static void forgetRepeat(const uint8_t* addr, bool reply, const uint8_t* payload, size_t len) {
+  uint32_t key = repeatKey(addr, reply, payload, len);
   if (key == 0) key = 1;
   if (repKey[key % REPEAT_SLOTS] == key) repKey[key % REPEAT_SLOTS] = 0;
 }
 
 // ---- the scan (NimBLE host task) ----
+// One advert (or a reply to our scan request) on its way to the main board.
+// flags: LINK_ADV_... wasCut: only its first part was received.
+static void forwardAdvert(const uint8_t* le, bool isPublic, int8_t rssi, uint8_t flags,
+                          const uint8_t* data, size_t total, bool wasCut) {
+  const bool reply = (flags & LINK_ADV_REPLY) != 0;
+  // Replies are no adverts: counted by the main board (bt_replies=), so that
+  // "heard" means the same with active scanning on and off.
+  if (!reply) hBump(hHeard);
+  if (flags & LINK_ADV_CODED) hBump(hCoded);
+  // The link carries 255 bytes of an advert. Longer ones (BLE 5 allows up to
+  // 1650) are counted, so real drives show whether they happen at all before
+  // the link changes for them.
+  const size_t len = std::min<size_t>(total, 255);
+  if (isRepeat(le, reply, data, len, millis())) { hBump(hShed); return; }
+  LinkBleAdv a{};
+  memcpy(a.addr, le, 6);
+  a.addrType = isPublic ? 0 : 1;
+  a.rssi = rssi;
+  a.flags = flags;
+  a.len = static_cast<uint8_t>(len);
+  if (helperQueue(LINK_BLE_ADV, &a, sizeof(a), data, len)) {
+    hBump(hSent);
+    if (wasCut || total > 255) hBump(hCut);    // sent, but only its first part
+    if (verbose && shownQ) {
+      Shown s{};
+      memcpy(s.le, le, 6);
+      s.rssi = a.rssi;
+      s.len = static_cast<uint8_t>(len);
+      xQueueSend(shownQ, &s, 0);               // full: not shown (it was sent all the same)
+    }
+  } else {
+    forgetRepeat(le, reply, data, len);
+  }
+}
+
+// Passive scan (the default): through the library.
 class Callbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* dev) override {
     if (!dev) return;
-    hBump(hHeard);
     const NimBLEAddress& addr = dev->getAddress();
     const uint8_t* le = addr.getVal();
     if (!le) return;
     const std::vector<uint8_t>& payload = dev->getPayload();
-    // The link carries 255 bytes of an advert. Longer ones (BLE 5 allows up to
-    // 1650) are counted, so real drives show whether they happen at all before
-    // the link changes for them.
-    const size_t len = std::min<size_t>(payload.size(), 255);
-    if (isRepeat(le, payload.data(), len, millis())) { hBump(hShed); return; }
-    LinkBleAdv a{};
-    memcpy(a.addr, le, 6);
-    a.addrType = addr.getType() == BLE_ADDR_PUBLIC ? 0 : 1;
-    a.rssi = static_cast<int8_t>(dev->getRSSI());
-#if AIRWATCH_BLE5
-    if (!dev->isLegacyAdvertisement()) a.flags |= 1;
-    if (dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED) {
-      a.flags |= 2;
-      hBump(hCoded);
-    }
-#endif
-    a.len = static_cast<uint8_t>(len);
-    if (helperQueue(LINK_BLE_ADV, &a, sizeof(a), payload.data(), len)) {
-      hBump(hSent);
-      if (payload.size() > 255) hBump(hCut);     // sent, but only its first 255 bytes
-      if (verbose && shownQ) {
-        Shown s{};
-        memcpy(s.le, le, 6);
-        s.rssi = a.rssi;
-        s.len = static_cast<uint8_t>(len);
-        xQueueSend(shownQ, &s, 0);               // full: not shown (it was sent all the same)
-      }
-    } else {
-      forgetRepeat(le, payload.data(), len);
-    }
+    const bool legacy = dev->isLegacyAdvertisement();
+    const bool directed = legacy && dev->getAdvType() == 1;      // ADV_DIRECT_IND
+    const uint8_t props = (legacy ? 16 : 0) | (dev->isConnectable() ? 1 : 0) | (dev->isScannable() ? 2 : 0) | (directed ? 5 : 0);
+    const bool coded = dev->getPrimaryPhy() == BLE_HCI_LE_PHY_CODED || dev->getSecondaryPhy() == BLE_HCI_LE_PHY_CODED;
+    forwardAdvert(le, addr.getType() == BLE_ADDR_PUBLIC, static_cast<int8_t>(dev->getRSSI()),
+                  linkAdvFlags(props, coded), payload.data(), payload.size(), false);
   }
   void onScanEnd(const NimBLEScanResults&, int) override { hListening = false; }
 };
 static Callbacks callbacks;
 
+// ---- active scan (off unless the main board's build has BT_ACTIVE_SCAN 1) ----
+// Asks every scannable device for its scan response, as a phone does. Not
+// through the library's scan: that one holds an advert back until its reply is
+// in, and merges the two. Here each report goes on the moment it arrives, so
+// asking never delays an alert, and the main board can tell what only a reply said.
+static bool activeWanted = false;       // the main board's setting (CONFIG)
+static bool activeRefused = false;      // it would not start: passive, tried again every minute
+
+// Our address in the scan requests: random, made once at each start. The
+// chip's own (public, the same for ever) is never sent: if the random one cannot
+// be set, there is no active scan. Set again before every start of the scan,
+// because a restart of the Bluetooth stack forgets it.
+static bool setOwnRandomAddress() {
+  static uint8_t own[6];                // least-significant byte first
+  static bool made = false;
+  if (!made) {
+    esp_fill_random(own, sizeof(own));
+    own[5] |= 0xC0;                     // "static random" address
+    if (own[0] == 0x00 || own[0] == 0xFF) own[0] = 0x5A;   // all zeros or all ones is not allowed
+    made = true;
+  }
+  return NimBLEDevice::setOwnAddr(own);
+}
+
+// An extended advert can arrive in pieces: put together here (one at a time).
+static struct { bool on; uint8_t addr[6]; uint8_t addrType, sid, flags; int8_t rssi; size_t len; uint8_t data[256]; } part;
+
+static void partAdd(const uint8_t* data, size_t n) {
+  const size_t room = sizeof(part.data) - part.len;     // 256: one more than the link carries, so "too long" shows
+  const size_t take = std::min(n, room);
+  if (take) memcpy(part.data + part.len, data, take);
+  part.len += take;
+}
+
+static void partSend(bool wasCut) {
+  part.on = false;
+  forwardAdvert(part.addr, part.addrType == BLE_ADDR_PUBLIC, part.rssi, part.flags, part.data, part.len, wasCut);
+}
+
+static int onActiveReport(struct ble_gap_event* event, void*) {
+  if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) { hListening = false; return 0; }
+  if (event->type != BLE_GAP_EVENT_EXT_DISC) return 0;
+  const struct ble_gap_ext_disc_desc& r = event->ext_disc;
+  const uint8_t flags = linkAdvFlags(static_cast<uint8_t>(r.props),
+                                     r.prim_phy == BLE_HCI_LE_PHY_CODED || r.sec_phy == BLE_HCI_LE_PHY_CODED);
+  const bool same = part.on && part.sid == r.sid && part.addrType == r.addr.type && part.flags == flags &&
+                    memcmp(part.addr, r.addr.val, 6) == 0;
+  if (r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_INCOMPLETE) {       // more to come
+    if (!same) {
+      if (part.on) partSend(true);                                     // the rest of that one never came
+      part.on = true;
+      memcpy(part.addr, r.addr.val, 6);
+      part.addrType = r.addr.type;
+      part.sid = r.sid;
+      part.flags = flags;
+      part.rssi = r.rssi;
+      part.len = 0;
+    }
+    partAdd(r.data, r.length_data);
+    return 0;
+  }
+  const bool cut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
+  if (same) {
+    partAdd(r.data, r.length_data);
+    partSend(cut);
+  } else {
+    forwardAdvert(r.addr.val, r.addr.type == BLE_ADDR_PUBLIC, r.rssi, flags, r.data, r.length_data, cut);
+  }
+  return 0;
+}
+
 static bool bothModes() { return AIRWATCH_BLE5 && longRange && !codedRefused; }
+static bool activeOn()  { return activeWanted && !activeRefused; }
 
 static void applyPhy(NimBLEScan* scan) {
 #if AIRWATCH_BLE5
@@ -165,19 +258,41 @@ static void applyPhy(NimBLEScan* scan) {
 #endif
   scan->setInterval(SCAN_INTERVAL_MS);
   scan->setWindow(bothModes() ? SCAN_WINDOW_BOTH_MS : SCAN_WINDOW_MS);
-  hFlags = bothModes() ? 1 : 0;          // what the main board sees as "long range on"
+  hFlags = (bothModes() ? 1 : 0) | (activeOn() ? 4 : 0);   // what the main board sees as "long range on", "active scan on"
+}
+
+static bool startActive() {
+  if (!setOwnRandomAddress()) return false;
+  part.on = false;
+  struct ble_gap_ext_disc_params p{};
+  p.itvl    = SCAN_INTERVAL_MS * 8 / 5;                                    // in 0.625 ms units
+  p.window  = (bothModes() ? SCAN_WINDOW_BOTH_MS : SCAN_WINDOW_MS) * 8 / 5;
+  p.passive = 0;
+  // no end, every repeat, no filter list, both general and limited devices
+  return ble_gap_ext_disc(BLE_OWN_ADDR_RANDOM, 0, 0, 0, 0, 0, &p, bothModes() ? &p : nullptr, onActiveReport, nullptr) == 0;
+}
+
+static bool startScan(NimBLEScan* scan) {
+  applyPhy(scan);                       // the current settings (they may have changed during an update)
+  return activeOn() ? startActive() : scan->start(0, false, true);
 }
 
 static void helperListenStart() {
   NimBLEScan* scan = NimBLEDevice::getScan();
-  applyPhy(scan);                       // the current setting (it may have changed during an update)
-  hListening = scan->start(0, false, true);
+  hListening = startScan(scan);
+  if (!hListening && activeOn()) {
+    // Never deaf because of the active scan: passive, and say so. Not to blame if passive fails too.
+    activeRefused = true;
+    scan->stop();
+    hListening = startScan(scan);
+    if (hListening) Serial.println(F("[BT] the active scan would not start: passive for now"));
+    else            activeRefused = false;
+  }
   if (!hListening && bothModes()) {
     // Never deaf because of long range: regular only, and say so (once per setting)
     codedRefused = true;                // needed here so applyPhy() picks regular only
     scan->stop();
-    applyPhy(scan);
-    hListening = scan->start(0, false, true);
+    hListening = startScan(scan);
     // Any failed start used to switch long range off until the setting changed, also when the radio
     // was only busy or restarting. Long range is the cause only if regular alone starts; if that
     // fails too, nothing is known about long range and the next start tries both again.
@@ -194,11 +309,14 @@ static void helperListenStop() {
 
 static void helperConfig(const LinkConfig& c) {
   const bool want = (c.flags & LINK_CFG_BT_CODED) != 0;
+  const bool ask  = (c.flags & LINK_CFG_BT_ACTIVE) != 0;
 #if AIRWATCH_BLE5
-  if (want != longRange) {
+  if (want != longRange || ask != activeWanted) {
+    if (want != longRange) Serial.printf("[BT] long range (Coded PHY) %s, as the main board says\n", want ? "on" : "off");
+    if (ask != activeWanted) Serial.printf("[BT] active scan %s, as the main board says\n", ask ? "on" : "off");
     longRange = want;
-    codedRefused = false;                 // a new setting: try again
-    Serial.printf("[BT] long range (Coded PHY) %s, as the main board says\n", longRange ? "on" : "off");
+    activeWanted = ask;
+    codedRefused = activeRefused = false; // a new setting: try again
     if (!hUpdating) {
       NimBLEScan* scan = NimBLEDevice::getScan();
       scan->stop();
@@ -206,7 +324,7 @@ static void helperConfig(const LinkConfig& c) {
     }
   }
 #else
-  (void)want;
+  (void)want; (void)ask;
 #endif
 }
 
@@ -217,8 +335,12 @@ static void watchdog(uint32_t now) {
   const uint32_t heard = hHeard;
   if (heard != lastHeard) { lastHeard = heard; lastProgress = now; }
   NimBLEScan* scan = NimBLEDevice::getScan();
-  if (!scan->isScanning() || now - lastProgress >= STALL_RESTART_MS) {
-    Serial.println(F("[BT] scan stopped or silent: restarting it"));
+  static uint32_t refusedAt = 0;
+  if (!activeRefused) refusedAt = now;
+  const bool tryActive = activeWanted && activeRefused && now - refusedAt >= ACTIVE_RETRY_MS;
+  if (tryActive) { activeRefused = false; refusedAt = now; }
+  if (tryActive || !scan->isScanning() || now - lastProgress >= STALL_RESTART_MS) {
+    Serial.println(tryActive ? F("[BT] trying the active scan again") : F("[BT] scan stopped or silent: restarting it"));
     scan->stop();
     helperListenStart();
     lastProgress = now;
@@ -230,13 +352,14 @@ static void summary(uint32_t now) {
   const float secs = (now - lastAt) / 1000.0f;
   const uint32_t heard = hHeard, sent = hSent;
   Serial.printf("[BT] %.0f adverts/s heard, %.0f/s sent, repeats left out %lu, lost %lu, over 255 bytes %lu, "
-                "long range heard %lu, %s, main board %s, build %s, free %u KB\n",
+                "long range heard %lu, %s, %s, main board %s, build %s, free %u KB\n",
                 lastAt ? (heard - lastHeard) / secs : 0.0f, lastAt ? (sent - lastSent) / secs : 0.0f,
                 static_cast<unsigned long>(hShed), static_cast<unsigned long>(hDropped),
                 static_cast<unsigned long>(hCut), static_cast<unsigned long>(hCoded),
                 hListening ? (bothModes() ? "listening (regular + long range, half each)"
                                           : longRange ? "listening (regular only: long range refused)" : "listening")
                            : "NOT listening",
+                activeOn() ? "ACTIVE scan" : activeWanted ? "passive (active scan refused)" : "passive",
                 hConfigAt && static_cast<int32_t>(now - hConfigAt) < 12000 ? "connected" : "not heard",
                 AIRWATCH_BUILD, static_cast<unsigned>(ESP.getFreeHeap() / 1024));
   lastHeard = heard; lastSent = sent; lastAt = now;
@@ -266,7 +389,7 @@ void setup() {
   digitalWrite(WIFI_ANT_CONFIG, HIGH);
 #endif
 #endif
-  Serial.printf("\n[BT] AirWatch Bluetooth board (%s), build %s (listens only, never transmits)\n",
+  Serial.printf("\n[BT] AirWatch Bluetooth board (%s), build %s (listens only, unless the main board asks for an active scan)\n",
                 ESP.getChipModel(), AIRWATCH_BUILD);
   helperBegin();
   shownQ = xQueueCreate(64, sizeof(Shown));
@@ -278,10 +401,9 @@ void setup() {
   }
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(&callbacks, /*wantDuplicates=*/true);
-  scan->setActiveScan(false);           // passive: never sends a scan request
+  scan->setActiveScan(false);           // the library's scan is always passive (startActive has its own)
   scan->setDuplicateFilter(0);
   scan->setMaxResults(0);
-  applyPhy(scan);
   helperListenStart();
   Serial.printf("[BT] scanning full time%s: %s (long range follows the main board)\n", AIRWATCH_BLE5 ? " (BLE 5)" : "",
                 hListening ? "ok" : "FAILED");

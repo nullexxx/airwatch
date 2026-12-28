@@ -20,7 +20,7 @@ import time
 import fleet
 import logparse
 
-SCHEMA_VERSION = 19   # 19: a time is a whole one or none, as is a count of seconds (rows with a damaged one are read again)
+SCHEMA_VERSION = 20   # 20: the full record keeps a Bluetooth device's advert types and scan answer (pdu, rsp); 19: a time is a whole one or none, as is a count of seconds (rows with a damaged one are read again)
 # 18: a position is both halves or neither
 # 17: shown= of a mark's alert lines. 16: their beeped=, hushed= / sound= of the journal; where drives went
 # 15: notes are kept by file and line, not by their text
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS seen(
   id INTEGER PRIMARY KEY, drive INT, kind TEXT, mac TEXT, start INT, dur INT, best_at INT, t0 REAL,
   best INT, secs INT, ch INT, apch INT, frames TEXT, ssid TEXT, name TEXT, addr TEXT, cid TEXT, svc TEXT,
   adv TEXT, wps TEXT, vie TEXT, fp TEXT, net TEXT, peer TEXT, probes TEXT, joined TEXT, hidden INT, phone INT,
-  lat REAL, lon REAL, mph REAL, from_lat REAL, from_lon REAL, ongoing INT, cut INT,
+  lat REAL, lon REAL, mph REAL, from_lat REAL, from_lon REAL, ongoing INT, cut INT, pdu TEXT, rsp TEXT,
   UNIQUE(drive, kind, mac, start));
 CREATE INDEX IF NOT EXISTS seen_mac ON seen(mac);
 CREATE INDEX IF NOT EXISTS seen_drive ON seen(drive);
@@ -78,7 +78,7 @@ SEEN_TRACK_FILL = ("INSERT OR IGNORE INTO seen_track(drive, la, lo) "
 
 SEEN_COLS = ("drive", "kind", "mac", "start", "dur", "best_at", "t0", "best", "secs", "ch", "apch", "frames",
              "ssid", "name", "addr", "cid", "svc", "adv", "wps", "vie", "fp", "net", "peer", "probes", "joined",
-             "hidden", "phone", "lat", "lon", "mph", "from_lat", "from_lon", "ongoing", "cut")
+             "hidden", "phone", "lat", "lon", "mph", "from_lat", "from_lon", "ongoing", "cut", "pdu", "rsp")
 
 KINDS = {("POLICE", "DURING_ALERT"): "hit", ("POLICE", "NO_ALERT"): "miss",
          ("NOTHING", "DURING_ALERT"): "false", ("NOTHING", "NO_ALERT"): "none",
@@ -1519,6 +1519,8 @@ class Store:
         out = {"addr": d["addr"], "hex": adv, "says": ble_says(adv, self.vendors.for_cid, self.vendors.for_svc)}
         if d.get("adv_len"):
             out["full_len"] = d["adv_len"]       # it was longer than the board keeps
+        if d.get("reply") in ("only", "raised"):
+            out["reply"] = d["reply"]            # active scan: only its answer matched, or matched better
         return out
 
     def _marks(self, c, samples=False):

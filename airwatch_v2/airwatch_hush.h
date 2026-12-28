@@ -21,9 +21,18 @@
 #include <cstring>
 
 // Why a beep was held back: the journal's hushed= (server/logparse.py reads it).
-enum HushWhy : uint8_t { HUSH_STOPPED = 0, HUSH_BURST = 1, HUSH_RADIO = 2 };
+enum HushWhy : uint8_t { HUSH_STOPPED = 0, HUSH_BURST = 1, HUSH_RADIO = 2, HUSH_HOME = 3 };
 static const char* hushWhyText(uint8_t why) {
-  return why == HUSH_BURST ? "burst" : why == HUSH_RADIO ? "radio" : "stopped";
+  return why == HUSH_BURST ? "burst" : why == HUSH_RADIO ? "radio" : why == HUSH_HOME ? "home" : "stopped";
+}
+
+// ---- Still parked at home ----
+// Not left yet (leftHome: the GPS showed you driving or outside the home area,
+// or the home Wi-Fi went unheard), with the home Wi-Fi heard just now and
+// strongly. Fading or gone means pulling out: beeps are back. A start away
+// from home has never heard it, so nothing is held back there.
+static bool hushAtHome(bool leftHome, bool everHeard, uint32_t silentMs, int8_t rssi, uint32_t gapMs, int8_t minRssi) {
+  return !leftHome && everHeard && silentMs < gapMs && rssi >= minRssi;
 }
 
 // ---- One beep for a yard full of the same thing ----

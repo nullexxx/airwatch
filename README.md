@@ -19,7 +19,7 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   </tr>
   <tr>
     <td><b>Listening.</b> 36 Wi-Fi and 10 Bluetooth devices heard in the last 30 s. <code>HOLD=WEB</code> is the road-access offer during the first 15 s after power-up.</td>
-    <td><b>Parked at home.</b> It is joining the home Wi-Fi for the web page. Bluetooth detection stays on, and it goes back to listening within 15 min.</td>
+    <td><b>Parked at home.</b> It is joining the home Wi-Fi to send its logs and check for an update, then goes straight back to listening.</td>
   </tr>
 </table>
 
@@ -104,6 +104,11 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   them still show and are logged (`hushed=burst`, `hushed=radio`), and POLICE
   is never held back. Zebra scanners that search for a store's or uniform
   company's own network ("CintasHandheld") are silent and logged as quiet.
+- **Quiet in the driveway.** Until you have left home, only POLICE alerts sound.
+  MAYBE and MINOR ones still show and are logged (`hushed=home`). Left = the
+  GPS shows you driving or outside the home area, or the home Wi-Fi fades
+  (below -78 dBm) or goes unheard for 15 s. One that comes along with you for
+  1,000 ft sounds after all.
 - **Cruiser cluster.** MAYBE devices from two or more different roles in range
   at once (an in-vehicle router, a Motorola/Harris radio, a Toughbook or dock,
   a camera, lights / siren (Federal Signal), or radar / a plate reader) bring the MAYBE heartbeat back while they're around, and
@@ -375,6 +380,16 @@ The LED shows the alert colour: red is POLICE, amber is MAYBE, dim blue is MINOR
 It brightens as the signal gets stronger. Type `led` to run a colour test.
 
 ## Web page
+
+**With uploads set up (`UPLOAD_URL`), the board does not stay on the home
+Wi-Fi.** At a start at home, and on every arrival, it joins, sends what is on
+the board, checks for an update, and restarts straight into listening. It joins
+again on the next arrival or the next power-up at home, which is also when
+anything an upload left behind goes first. A start away from home just listens.
+The web page is then on the road-access network only (below). To have it at home
+as well, put `#define HOME_PAGE 1` in `secrets.h`, or type `w` on the USB
+console. What follows about how long the board stays joined, Exit and the idle
+timeout applies to those, and to a board without uploads.
 
 **At home, with GPS (the normal case).** The board learns where home is the
 first time it's parked next to your Wi-Fi (GPS fix, strong signal, the position

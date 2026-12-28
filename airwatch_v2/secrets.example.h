@@ -70,6 +70,11 @@
 // while testing your own builds), uncomment:
 // #define AUTO_UPDATE      0
 
+// With uploads on, the board joins the home Wi-Fi only to send the logs and
+// check for an update, then goes straight back to listening: no web page at
+// home (road access still has it). To keep the page up at home, uncomment:
+// #define HOME_PAGE        1
+
 // Optional: fixed routers you have reviewed, in addition to the review page's
 // own list. Normally use the page instead: Routers > Fixed routers > Quiet (the
 // board fetches that list on arrival, no rebuild). Entries here are extra, each

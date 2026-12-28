@@ -123,6 +123,9 @@
  *   http://airwatch.local (or the IP shown on screen): status, the mark
  *   log (view, filter, download, erase), matched devices, and wireless
  *   firmware updates. Bluetooth detection and the mark button keep working.
+ *   With UPLOAD_URL set it does not stay: it sends the logs, checks for an
+ *   update and goes straight back to listening, with no page (HOME_PAGE 1 in
+ *   secrets.h keeps the page, and the rest of this section applies).
  *   It reboots back into passive listening when the home network is out of
  *   reach or very weak for about 5 s (you drove off; a link that drops and
  *   comes back counts as leaving unless it stays up 10 s), as soon as the
@@ -379,6 +382,16 @@
 #if !AUTO_UPLOAD
   #undef AUTO_UPDATE
   #define AUTO_UPDATE 0
+#endif
+// 0 = home Wi-Fi is only for sending the logs and fetching updates: when that
+// is done the board goes straight back to listening. 1 (HOME_PAGE 1 in
+// secrets.h) = it then stays joined with the web page up, as it used to.
+// Without uploads the page is all there is to join for.
+#if !AUTO_UPLOAD
+  #undef HOME_PAGE
+  #define HOME_PAGE 1
+#elif !defined(HOME_PAGE)
+  #define HOME_PAGE 0
 #endif
 
 // ============================================================
@@ -720,6 +733,7 @@ constexpr uint32_t MAINT_PARKED_RETRY_MS      = 10000;   // parked with no link:
 constexpr uint32_t MAINT_PARKED_GIVEUP_MS     = 60000;   // ... for this long, then back off and retry later
 constexpr uint32_t ROAD_WINDOW_MS             = 15000;   // road access: hold the button within this of power-up
 constexpr uint32_t ROAD_HOLD_MS               = 3000;    // ...for this long
+constexpr uint32_t HOME_DONE_SHOW_MS          = 2000;    // "UPLOADED" stays up this long before going back to listening
 constexpr uint32_t MAINT_IDLE_MS              = 15UL * 60UL * 1000UL; // no page request this long: leave
 constexpr char     DEVICE_HOSTNAME[]          = "airwatch";
 // Transmit power while the web page is up. The sniffer never transmits;
@@ -1456,11 +1470,15 @@ uint32_t maintStartedAt            = 0;
 uint32_t maintLastRequestAt        = 0;
 bool     homeLocked                = false; // stay out until away from home a while
 bool     homeLockLeave             = false; // ...a drive-away lock: strong steady home Wi-Fi also clears it
+bool     homeLockDone              = false; // ...synced: nothing more to do here until the next arrival
+bool     homePage                  = HOME_PAGE; // stay joined with the web page up (the 'w' command does too)
+uint32_t homeDoneAt                = 0;     // synced, no page wanted: back to listening from then on (0 = not yet)
 // Survives a software reboot (not a power cut): set when we reboot out of
 // maintenance on purpose, so it does not re-enter while still parked at home.
 RTC_NOINIT_ATTR uint32_t maintLockMagic;
 constexpr uint32_t MAINT_LOCK_MAGIC = 0xA17E5EEDUL;
 constexpr uint32_t MAINT_LEAVE_MAGIC = 0xA17E1EA5UL;
+constexpr uint32_t MAINT_DONE_MAGIC  = 0xA17ED09EUL;
 // A join that failed is not "you left": retry while parked, backing off.
 RTC_NOINIT_ATTR uint32_t maintRetryMagic;
 RTC_NOINIT_ATTR uint32_t maintRetryCount;
@@ -2175,6 +2193,7 @@ static bool stoppedWithFix(uint32_t now) { return gpsFixFresh(now) && gps.speedM
 // and again after the rate limit refused it: when to ask is heldBackAsk()
 // (airwatch_track.h), in alertTick.
 constexpr uint32_t HUSH_RECHECK_MS = 1000;
+static bool stillAtHome(uint32_t now);          // parked at home, not left yet (next to homeTick)
 static bool hushedBeepDue(const TrackedDevice& d, uint32_t now) {
   if (!d.hushed || d.quietCap) return false;
   uint32_t since = d.firstSeen;                 // when the first of this router's radios came into range
@@ -2188,6 +2207,8 @@ static bool hushedBeepDue(const TrackedDevice& d, uint32_t now) {
   first.lat = d.fromLat;
   first.lon = d.fromLon;
   const bool along = d.hasTrail && !beepWasHere(first, lat, lon);
+  // held back in the driveway: the neighbours' stays quiet as you pull out, one that comes along does not
+  if (d.hushWhy == HUSH_HOME) return along && gpsFixFresh(now);
   return beepRecheck(beepMemory, d.mac, since, gpsFixFresh(now), lat, lon, d.bestRssi, d.tier, along);
 }
 
@@ -2675,7 +2696,8 @@ static void announceDevice(TrackedDevice& d, uint32_t now) {
     // radio has just beeped, or it is one more of a crowd.
     const bool first = rose || (unheard && !d.hushed);
     int why = -1;
-    if (beepHush(beepMemory, d.mac, now, stoppedWithFix(now), static_cast<float>(gps.lat),
+    if (first && stillAtHome(now)) why = HUSH_HOME;
+    else if (beepHush(beepMemory, d.mac, now, stoppedWithFix(now), static_cast<float>(gps.lat),
                  static_cast<float>(gps.lon), d.bestRssi, sound)) why = HUSH_STOPPED;
     else if (first && routerSpoke(d, sound, now))                 why = HUSH_RADIO;
     else if (first && burstHolds(burstMemory, d.label, now, sound)) why = HUSH_BURST;
@@ -2685,6 +2707,7 @@ static void announceDevice(TrackedDevice& d, uint32_t now) {
       ++hushedBeeps;
       if (detLogReady())
         printDeviceLine(why == HUSH_STOPPED ? "[DET] HUSHED (stopped, beeped here already)"
+                        : why == HUSH_HOME ? "[DET] HUSHED (still parked at home)"
                         : why == HUSH_RADIO ? "[DET] HUSHED (its router's other radio beeped)"
                                             : "[DET] HUSHED (one of a crowd)", d, now);
       return;
@@ -3511,7 +3534,7 @@ static void maintEnter(uint32_t now, const char* why);
 #endif
 #if WEB_UI
 // How maintenance ends: what the next boot may do by itself.
-enum : uint8_t { MAINT_EXIT_FREE = 0, MAINT_EXIT_LOCK = 1, MAINT_EXIT_LEAVE = 2, MAINT_EXIT_RETRY = 3 };
+enum : uint8_t { MAINT_EXIT_FREE = 0, MAINT_EXIT_LOCK = 1, MAINT_EXIT_LEAVE = 2, MAINT_EXIT_RETRY = 3, MAINT_EXIT_DONE = 4 };
 static void maintExit(const char* why, uint8_t how);
 static void roadEnter(uint32_t now);
 #endif
@@ -6849,16 +6872,20 @@ static void refreshDisplay(bool forceRedraw) {
       display.setCursor(0, infoY);
       display.printf("%s %s", ROAD_AP_SSID, WiFi.softAPIP().toString().c_str());
     } else {
-      display.print(maintConnected ? F("HOME WEB") : F("JOINING"));
+      display.print(!maintConnected ? F("JOINING") : homePage ? F("HOME WEB") : F("SYNCING"));
       display.setTextSize(1);
       display.setCursor(0, infoY);
       if (maintConnected) display.print(WiFi.localIP());
       else                display.print(F("home Wi-Fi..."));
     }
     display.setCursor(0, OLED_TALL ? 40 : 24);
-    const uint32_t idle = timeReached(now, maintLastRequestAt) ? now - maintLastRequestAt : 0;
-    const uint32_t left = (idle < MAINT_IDLE_MS) ? (MAINT_IDLE_MS - idle) / 60000UL + 1 : 0;
-    display.printf("BLE on, back in %lum", static_cast<unsigned long>(left));
+    if (maintRoad || homePage) {
+      const uint32_t idle = timeReached(now, maintLastRequestAt) ? now - maintLastRequestAt : 0;
+      const uint32_t left = (idle < MAINT_IDLE_MS) ? (MAINT_IDLE_MS - idle) / 60000UL + 1 : 0;
+      display.printf("BLE on, back in %lum", static_cast<unsigned long>(left));
+    } else {
+      display.print(F("then back to scanning"));
+    }
   } else {
     display.setTextSize(2);
     display.setCursor(0, 0);
@@ -7067,7 +7094,7 @@ static void runCommand(const char* cmd, bool fromWeb) {
 #endif
 #if HOME_SYNC
   } else if (strcasecmp(cmd, "w") == 0) {
-    if (!maintActive) maintEnter(millis(), "command");
+    if (!maintActive) { homePage = true; maintEnter(millis(), "command"); }   // asked for: with the page
   } else if (strcasecmp(cmd, "home forget") == 0) {
     homePosForget();
 #endif
@@ -7437,7 +7464,7 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertic
  <div class="card" style="margin-top:10px"><h3 style="margin-top:0">Alert journal and GPS</h3>
  <p class="msg" style="margin:0">Every alert is saved on its own when it ends (Marks → Alert journal), no button needed. It keeps about 1,400 alerts and drops the oldest. With a GPS on D7, marks and alerts get the real time and a map link; each alert's map point is where its signal was strongest.</p></div>
  <div class="card" style="margin-top:10px"><h3 style="margin-top:0">Web page</h3>
- <p class="msg" style="margin:0">At home it opens by itself after your Wi-Fi has been in view for a few seconds: http://airwatch.local or the address on the screen. It goes back to listening about 5 s after you drive out of range (at once if the GPS shows you driving), on Exit, or after 15 min idle; after that it stays out of home mode until you have been away 1 min, or the power is cycled. A failed join is retried while parked. Console commands: h help · t telemetry (includes GPS) · r restart / crash history · d devices · s signature hits · m mute · led LED test · 1/2/3 dwell · x leave.</p></div>
+ <p class="msg" style="margin:0">With uploads set up the board syncs at home and goes straight back to listening; this page then opens only with HOME_PAGE 1 in secrets.h, the w command over USB, or road access (hold the button 3 s within 15 s of power-up). Otherwise, at home it opens by itself after your Wi-Fi has been in view for a few seconds: http://airwatch.local or the address on the screen. It goes back to listening about 5 s after you drive out of range (at once if the GPS shows you driving), on Exit, or after 15 min idle; after that it stays out of home mode until you have been away 1 min, or the power is cycled. A failed join is retried while parked. Console commands: h help · t telemetry (includes GPS) · r restart / crash history · d devices · s signature hits · m mute · led LED test · 1/2/3 dwell · x leave.</p></div>
 </section>
 <section id="fw">
  <div class="card"><div class="k">Running build</div><div class="v" id="build">…</div></div>
@@ -8204,7 +8231,8 @@ static void maintExit(const char* why, uint8_t how) {
 #endif
   webActiveMagic = 0;
   maintLockMagic = (how == MAINT_EXIT_LOCK) ? MAINT_LOCK_MAGIC
-                 : (how == MAINT_EXIT_LEAVE) ? MAINT_LEAVE_MAGIC : 0;
+                 : (how == MAINT_EXIT_LEAVE) ? MAINT_LEAVE_MAGIC
+                 : (how == MAINT_EXIT_DONE) ? MAINT_DONE_MAGIC : 0;
   if (how == MAINT_EXIT_RETRY) {
     if (maintRetryMagic != MAINT_RETRY_MAGIC) { maintRetryCount = 0; homeJoinTurn = 0; }
     maintRetryMagic = MAINT_RETRY_MAGIC;
@@ -9573,6 +9601,11 @@ static void maintTick(uint32_t now) {
     // download) one weak reading must not count as seconds of being gone.
     const uint32_t step = std::min<uint32_t>(now - lastTick, 1000UL);
     lastTick = now;
+    // Logs sent, updates checked, nobody wants the page: listen again now, not
+    // once the car is seen leaving. That took until the Wi-Fi was gone or the
+    // car 500 ft away, and then a restart: the first streets of a drive went
+    // by with Wi-Fi listening off (drives 296 and 299, Dec 2026).
+    if (homeDoneAt && timeReached(now, homeDoneAt)) maintExit("synced, back to listening", MAINT_EXIT_DONE);
     // GPS says we are driving: leave at once, joined or still joining - but
     // only without a known home spot. With one, distance decides (beyond
     // HOME_AREA_OUT_M, below): rolling up the street or the driveway at 10+
@@ -9612,11 +9645,18 @@ static void maintTick(uint32_t now) {
         }
         Console.printf("[HOME] joined %s (%d dBm, channel %d)\n",
                        WiFi.BSSIDstr().c_str(), static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()));
-        maintStartServices();
-        Console.printf("[HOME] joined, web page at http://%s (or http://%s.local)\n",
-                      WiFi.localIP().toString().c_str(), DEVICE_HOSTNAME);
-        Console.println(F("[HOME] the phone must be on a network that can reach this address "
-                          "(same network, no client isolation / IoT firewall)"));
+        if (homePage) {
+          maintStartServices();
+          Console.printf("[HOME] joined, web page at http://%s (or http://%s.local)\n",
+                        WiFi.localIP().toString().c_str(), DEVICE_HOSTNAME);
+          Console.println(F("[HOME] the phone must be on a network that can reach this address "
+                            "(same network, no client isolation / IoT firewall)"));
+        }
+#if AUTO_UPLOAD
+        else if (strstr(UPLOAD_URL, ".local")) {
+          MDNS.begin(DEVICE_HOSTNAME);    // the page's services start it; the receiver's name may need it
+        }
+#endif
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
         // Parked at home: Bluetooth scanning shares the radio with Wi-Fi and
@@ -9652,6 +9692,7 @@ static void maintTick(uint32_t now) {
 #endif
         wifiStayAwake(false);
         maintLastRequestAt = millis();
+        if (!homePage) homeDoneAt = std::max<uint32_t>(1, millis() + (uploaded ? HOME_DONE_SHOW_MS : 0));
 #endif
         uploadResume();                 // Bluetooth back on (paused since the join started)
       } else if (maintFastJoin && maintAssocAt == 0 && (now - maintStartedAt) >= MAINT_FAST_JOIN_MS) {
@@ -9714,8 +9755,10 @@ static void maintTick(uint32_t now) {
   if (!maintRoad && maintConnected) linkTellTrials();
 #endif
   if (maintRoad) dnsServer.processNextRequest();   // captive portal answers
-  webServer.handleClient();
-  ArduinoOTA.handle();
+  if (maintRoad || homePage) {                     // else neither was started
+    webServer.handleClient();
+    ArduinoOTA.handle();
+  }
   // Fresh millis(): handleClient() above may just have moved maintLastRequestAt
   // past `now`, and an unsigned now - later underflows to ~4 billion ms.
   if (timeReached(millis(), maintLastRequestAt + MAINT_IDLE_MS)) maintExit("idle timeout", MAINT_EXIT_LOCK);
@@ -9788,7 +9831,7 @@ static void homeTick(uint32_t now) {
   if (area == AREA_OUTSIDE) {               // away: listening, and ready for the next arrival
     if (homeLocked) {
       homeLocked = false;
-      homeLockLeave = false;
+      homeLockLeave = homeLockDone = false;
       homeLog(now, "outside the home area: re-armed");
     }
     homeRetryAt = 0;
@@ -9824,14 +9867,18 @@ static void homeTick(uint32_t now) {
     const bool parkedHere = (strongSince != 0 && (now - strongSince) >= HOME_PARKED_MS) ||
                             (stoppedSince != 0 && (now - stoppedSince) >= HOME_PARKED_REARM_MS && heardNow) ||
                             (streak && (now - streakStart) >= HOME_REARM_STEADY_MS && !homeDriving(now));
-    if (area != AREA_INSIDE && away >= HOME_RELEASE_MS) {
+    // (synced: a longer silence, or a weak signal in the garage would have it
+    // join, find nothing to do and restart over and over)
+    if (area != AREA_INSIDE && away >= (homeLockDone ? ENTRY_UNHEARD_MS : HOME_RELEASE_MS)) {
       homeLocked = false;
-      homeLockLeave = false;
+      homeLockLeave = homeLockDone = false;
       homeLog(now, "away from home long enough: re-armed");
     } else if (homeLockLeave && parkedHere) {
       homeLocked = false;
       homeLockLeave = false;
       homeLog(now, "parked at home after all: re-armed");
+    } else if (homeLockDone) {
+      return;                            // nothing to explain: "left: synced" is in the home log
     } else {
       hold(1, homeLockLeave ? "drove-off lock (clears once parked here)"
                             : "already synced this visit (Exit / idle) - re-arms when you drive off");
@@ -9882,6 +9929,22 @@ static void homeTick(uint32_t now) {
   maintEnter(now, "home Wi-Fi in view");
 }
 #endif  // HOME_SYNC
+
+// Parked at home and not left yet: MAYBE and quieter alerts are shown and
+// logged but make no sound (HUSH_HOME). The board listens in the driveway now
+// that it no longer waits there on the home Wi-Fi, and the neighbours' gear
+// would beep at every start. POLICE sounds as ever. Over as soon as the home
+// Wi-Fi fades, or the GPS shows you driving or outside the home area.
+static bool stillAtHome(uint32_t now) {
+#if HOME_SYNC
+  // (homeHeardAt can be a moment after `now`: loop() reads the clock more than once)
+  const uint32_t silent = timeReached(now, homeHeardAt) ? now - homeHeardAt : 0;
+  return hushAtHome(driveLeftHome, homeHeardAt != 0, silent, homeBeaconRssi, HOME_GAP_MS, HOME_JOIN_RSSI);
+#else
+  (void)now;
+  return false;
+#endif
+}
 
 // ============================================================
 // UPDATE PROBATION: going back after a bad update
@@ -10732,7 +10795,8 @@ void setup() {
   {
     const bool sw = (esp_reset_reason() == ESP_RST_SW);
     homeLockLeave = sw && (maintLockMagic == MAINT_LEAVE_MAGIC) && !crashedInWeb;
-    homeLocked    = (sw && (maintLockMagic == MAINT_LOCK_MAGIC)) || homeLockLeave;
+    homeLockDone  = sw && (maintLockMagic == MAINT_DONE_MAGIC) && !crashedInWeb;
+    homeLocked    = (sw && (maintLockMagic == MAINT_LOCK_MAGIC)) || homeLockLeave || homeLockDone;
     maintLockMagic = 0;
     // A crash or brownout while joining counts as a failed join: back off
     // (20 s, 40 s ... 5 min) and try again. It used to lock home mode until
@@ -10758,8 +10822,9 @@ void setup() {
       homeJoinTurn = 0;
     }
   }
-  if (homeLocked) homeLog(millis(), "boot: locked (%s)", homeLockLeave ? "drove off" : "Exit / idle after a sync");
+  if (homeLocked && !homeLockDone) homeLog(millis(), "boot: locked (%s)", homeLockLeave ? "drove off" : "Exit / idle after a sync");
   Console.printf("[INIT] Home Wi-Fi maintenance: \"%s\"%s\n", HOME_WIFI_SSID,
+                homeLockDone ? " (synced: joins again on the next arrival)" :
                 homeLocked ? (homeLockLeave ? " (drove off: re-arms after 1 min away, or when parked at home)"
                                             : " (locked until away from home 1 min)") : "");
 #else
@@ -10838,11 +10903,11 @@ void setup() {
   // active buzzer has one volume; how long it sounds is what makes it loud). One =
   // power-on, or a restart you asked for (an update, Exit). Two, half a second apart =
   // it crashed, froze or lost power by itself. None after the board's own restart from
-  // home Wi-Fi back to listening (you drove off, or a join failed): that one comes
+  // home Wi-Fi back to listening (synced, you drove off, or a join failed): that one comes
   // while driving, and its old two beeps were taken for a MAYBE (Dec 24, 2026).
   bool ownRestart = false;
 #if HOME_SYNC
-  ownRestart = (esp_reset_reason() == ESP_RST_SW) && (homeLockLeave || homeRetryAt != 0);
+  ownRestart = (esp_reset_reason() == ESP_RST_SW) && (homeLockLeave || homeLockDone || homeRetryAt != 0);
 #endif
   if (!ownRestart) {
     bootTick();

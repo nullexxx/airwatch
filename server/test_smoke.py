@@ -2304,7 +2304,7 @@ _pa = logparse.parse_alerts('A drive=1 up=5 tier=LOW src=WIFI mac=00:30:44:70:00
 assert [(a["hushed"], a["sound_off"]) for a in _pa] == [(True, False), (False, True)]
 assert [a["hushed"] for a in logparse.parse_alerts("".join(
     f'A drive=1 up={i} tier=LOW src=WIFI mac=00:30:44:70:00:0{i} best=-70{h} why=[PRF_LO|]\n'
-    for i, h in enumerate((" hushed=burst", " hushed=radio", ""))))] == [True, True, False]
+    for i, h in enumerate((" hushed=burst", " hushed=radio", " hushed=home", ""))))] == [True, True, True, False]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     os.environ["AIRWATCH_DB"] = os.path.join(d, "r2.db")
     day = os.path.join(d, "2026-12-10")

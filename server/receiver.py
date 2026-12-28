@@ -189,6 +189,49 @@ def eastern_times(text):
     return re.sub(r"time=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", conv, text)
 
 
+# ---- lists on the Board tab the owner has cleared ----
+# Clearing hides what is there now, on every device that opens the page; nothing
+# is erased (the uploads stay, and the export and the analyses still use them).
+# Kept as how far each list was cleared, so whatever comes in later shows:
+#   resets, homelog, arrivals: the newest cleared row's upload file, <day>/<file>
+#   (its name starts with the time it arrived)
+#   drops (capture health): each car's newest cleared drive, {car index: drive}
+CLEARED = os.path.join(DATA, "board_cleared.json")
+CLEARED_LOCK = threading.Lock()
+CLEARED_LOGS = ("resets", "homelog", "arrivals")
+UPLOAD_ID = re.compile(r"\d{4}-\d{2}-\d{2}/\d{6}_drive\d+_[a-z]+(?:_\d+)?\.log")
+
+
+def cleared_read():
+    try:
+        with open(CLEARED, encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        got = {}
+    got = got if isinstance(got, dict) else {}
+    out = {k: got[k] for k in CLEARED_LOGS if isinstance(got.get(k), str)}
+    drops = got.get("drops")
+    out["drops"] = {k: v for k, v in drops.items() if isinstance(v, int)} if isinstance(drops, dict) else {}
+    return out
+
+
+def cleared_write(cleared):
+    tmp = CLEARED + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cleared, f, indent=1)
+    os.replace(tmp, CLEARED)
+
+
+def cleared_flag(name, rows):
+    """The rows of one Board list, each saying whether it was cleared. All of them are
+    sent: the page can show the cleared ones again, and the MCP server keeps the history."""
+    upto = cleared_read().get(name)
+    for r in rows:
+        r["cleared"] = (r["drive"] <= upto.get(str(r["drive"] // CAR_SPAN), -1) if name == "drops"
+                        else upto is not None and r["id"] <= upto)
+    return rows
+
+
 def arrivals_read():
     """The board's timing report for each arrival home (newest first): how long it
     took to start joining, to join, and to upload, so a slow sync shows its stage.
@@ -212,7 +255,7 @@ def arrivals_read():
                         continue
                     more.discard(car)
                     num = lambda k: int(d[k]) if d.get(k, "").lstrip("-").isdigit() else None
-                    out.append({"at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
+                    out.append({"id": f"{day}/{fn}", "at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
                                 "wait_ms": num("heard_to_join_start"), "join_ms": num("join"),
                                 "assoc_ms": num("assoc"),
                                 "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
@@ -239,7 +282,8 @@ def _log_lines(kind, limit, drive=None):
             with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
                 for line in reversed(f.read().splitlines()):
                     if line.strip() and (mine is None or mine.search(line)):
-                        out.append({"uploaded": f"{day} {fn[:2]}:{fn[2:4]}", "line": eastern_times(line.strip())})
+                        out.append({"id": f"{day}/{fn}", "uploaded": f"{day} {fn[:2]}:{fn[2:4]}",
+                                    "line": eastern_times(line.strip())})
             if len(out) >= limit:
                 return out[:limit]
     return out
@@ -247,7 +291,7 @@ def _log_lines(kind, limit, drive=None):
 
 def resets_read():
     """Crashes / brownouts the board reported (newest first): its resets log, as uploaded."""
-    return _log_lines("resets", 50)
+    return cleared_flag("resets", _log_lines("resets", 50))
 
 
 def feet_or_miles(m):
@@ -262,7 +306,7 @@ def homelog_read(drive=None):
     out = _log_lines("homelog", 80) if drive is None else _log_lines("homelog", 400, drive)
     for e in out:
         e["line"] = re.sub(r"home_m=(\d+)", lambda m: "home=" + feet_or_miles(int(m.group(1))).replace(" ", ""), e["line"])
-    return out
+    return cleared_flag("homelog", out) if drive is None else out
 
 
 def keep_read():
@@ -428,7 +472,9 @@ def journal_filtered(q):
 def drops_filtered(q):
     """Capture health: the Board tab's list, or one drive's own row whatever its age
     (drive=N: the drive page and the MCP server's get_drive)."""
-    return STORE.drops(_q_int(q, "drive"))
+    drive = _q_int(q, "drive")
+    rows = STORE.drops(drive)
+    return rows if drive is not None else cleared_flag("drops", [dict(r) for r in rows])   # copies: the store keeps its own
 
 
 def marks_filtered(q):
@@ -1135,6 +1181,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.mark_delete_post()
         if url.path == "/api/cars":
             return self.cars_post()
+        if url.path == "/api/cleared":
+            return self.cleared_post()
         if url.path != "/upload":
             return self.reply(404, "not found")
         if not self.token_ok("upload"):
@@ -1373,6 +1421,43 @@ class Handler(BaseHTTPRequestHandler):
         log(f"car {key or '(first)'!r} is now {car['name']!r} ({car['owner']!r})")
         return self.json(cars_list())
 
+    def cleared_post(self):
+        """Clear lists on the Board tab, or bring them back (review page).
+        {"clear": {list: how far}}: the newest row the page was showing (drops: of each
+        car), so an upload that arrived since is not hidden unseen. It never moves
+        back: a page left open from before the last clearing undoes nothing.
+        {"restore": [list, ...]}: everything in them shows again."""
+        req = self.page_post_body()
+        if req is None:
+            return
+        clear, restore = req.get("clear", {}), req.get("restore", [])
+        if not isinstance(clear, dict) or not isinstance(restore, list) or not (clear or restore):
+            return self.reply(400, "need clear (an object) or restore (a list)")
+        for name, upto in clear.items():
+            if name == "drops":
+                ok = isinstance(upto, dict) and all(
+                    re.fullmatch(r"\d{1,9}", car) and type(n) is int and n // CAR_SPAN == int(car) for car, n in upto.items())
+            else:
+                ok = name in CLEARED_LOGS and isinstance(upto, str) and UPLOAD_ID.fullmatch(upto)
+            if not ok:
+                return self.reply(400, "nothing on the Board tab to clear by that name")
+        if any(name not in CLEARED_LOGS + ("drops",) for name in restore):
+            return self.reply(400, "no such list on the Board tab")
+        with CLEARED_LOCK:
+            cleared = cleared_read()
+            for name in restore:
+                cleared.pop(name, None)
+            for name, upto in clear.items():
+                if name == "drops":
+                    was = cleared.setdefault("drops", {})
+                    for car, n in upto.items():
+                        was[car] = max(n, was.get(car, 0))
+                else:
+                    cleared[name] = max(upto, cleared.get(name, ""))
+            cleared_write(cleared)
+        log(f"Board tab: cleared {', '.join(clear) or 'nothing'}, brought back {', '.join(restore) or 'nothing'}")
+        return self.json({"ok": True})
+
     def mark_delete_post(self):
         """One mark (a press: its header and device lines, and its notes)."""
         req = self.page_post_body()
@@ -1567,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/map": STORE.map, "api/drives": drives_with_cars, "api/finder": STORE.finder, "api/cars": cars_list,
             "api/drops": lambda: drops_filtered(q), "api/firmware": firmware_status, "api/quiet": quiet_read,
             "api/autoquiet": auto_quiet_read,
-            "api/resets": resets_read, "api/homelog": lambda: homelog_read(_q_int(q, "drive")), "api/scorecard": STORE.scorecard, "api/performance": STORE.performance, "api/arrivals": arrivals_read,
+            "api/resets": resets_read, "api/homelog": lambda: homelog_read(_q_int(q, "drive")), "api/scorecard": STORE.scorecard, "api/performance": STORE.performance, "api/arrivals": lambda: cleared_flag("arrivals", arrivals_read()),
             "api/moves": STORE.moves, "api/channels": STORE.channels, "api/fleet": STORE.fleet_names,
         }
         if rel in ("", "index.html"):

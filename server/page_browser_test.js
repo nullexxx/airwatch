@@ -243,6 +243,30 @@ async function changes() {
   await has(page, "tr[data-car=beta]", "saved");
   await go(page, "drives");
   await has(page, "#drives tr[data-d]", "Blue van 4");
+  // the board's lists: clear the crashes, look at them, bring them back, clear everything
+  await go(page, "board");
+  const card = name => page.locator("#board .card").filter({ has: page.locator("b:first-child", { hasText: new RegExp(`^${name}$`) }) });
+  const crashes = card("Crashes and power dips"), summary = card("Summary"), crash = crashes.locator("td", { hasText: "CRASH" });
+  await summary.filter({ hasText: "1 crash in the last week" }).waitFor();
+  await crashes.locator("[data-clear]").click();
+  await crashes.filter({ hasText: "Nothing new since you cleared this list." }).waitFor();
+  assert(!(await summary.innerText()).includes("crash in the last week"), "a cleared crash still counts as a problem");
+  await crashes.locator("[data-showcleared]").click();
+  await crash.waitFor();
+  await crashes.locator("[data-restore]").click();
+  await summary.filter({ hasText: "1 crash in the last week" }).waitFor();
+  // a crash that arrives while the page is open is not cleared unseen
+  await upload("resets", 3, "CRASH drive=3 uptime=99s reason=LATER\n");
+  await summary.locator("[data-clear]").click();
+  await crash.filter({ hasText: "LATER" }).waitFor();
+  assert.strictEqual(await crash.count(), 1, "only the crash that came in later is listed");
+  for (const name of ["Arrivals home", "Home Wi-Fi log", "Capture health"]) await card(name).filter({ hasText: "Nothing new since" }).waitFor();
+  await crashes.locator("[data-clear]").click();
+  await summary.filter({ hasText: "no new crashes" }).waitFor();
+  await settled(page);
+  await looksRight(page, "phone", "board cleared");
+  await go(page, "home");
+  await has(page, "#home .need", "no new crashes");
   // export: refused with nothing picked, then a file
   await go(page, "export");
   const refused = page.waitForEvent("dialog").then(d => d.accept().then(() => d.message()));

@@ -653,6 +653,35 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert urllib.request.urlopen(req).read().startswith(b"OK ")
     assert "POWER DIPPED" in json.loads(get("/api/resets")[1])[0]["line"]
 
+    # the Board tab's lists can be cleared: marked, never removed, and what comes later is not
+    def clear_post(body, headers={"X-AirWatch": "1"}):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(base + "/api/cleared", data=json.dumps(body).encode(),
+                                                                 method="POST", headers=headers)).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    _rows = lambda what: json.loads(get("/api/" + what)[1])
+    _r0 = _rows("resets")[0]
+    assert _r0["cleared"] is False and _rows("arrivals")[0]["cleared"] is False
+    assert clear_post({"clear": {"resets": _r0["id"]}}, {}) == 403                      # another web page can't
+    for _bad in ({}, {"clear": {"resets": "x"}}, {"clear": {"resets": None}}, {"clear": {"alerts": _r0["id"]}}, {"clear": []},
+                 {"clear": {"drops": {"0": 1000001}}}, {"clear": {"drops": {"0": True}}}, {"clear": {"drops": 5}}, {"restore": ["x"]},
+                 {"restore": [[]]}, {"restore": "resets"}):
+        assert clear_post(_bad) == 400, _bad
+    assert clear_post({"clear": {"resets": _r0["id"], "drops": {"0": 7, "1": 1000002}}}) == 200
+    assert _rows("resets")[0]["cleared"] is True and _rows("arrivals")[0]["cleared"] is False
+    assert clear_post({"clear": {"resets": "2020-01-01/000000_drive1_resets.log", "drops": {"0": 3}}}) == 200   # an old page: no step back
+    assert _rows("resets")[0]["cleared"] is True and receiver.cleared_read()["drops"] == {"0": 7, "1": 1000002}
+    assert [r["cleared"] for r in receiver.cleared_flag("drops", [{"drive": n} for n in (7, 8, 1000002, 1000003, 2000001)])] == \
+        [True, False, True, False, False]                                              # each car by its own drives
+    assert receiver.cleared_flag("resets", [{"id": "2999-01-01/000000_drive9_resets.log"}])[0]["cleared"] is False
+    assert clear_post({"restore": ["resets", "drops"]}) == 200
+    assert _rows("resets")[0] == _r0 and receiver.cleared_read() == {"drops": {}}
+    with open(receiver.CLEARED, "w") as f:                                             # damaged: nothing is cleared, the lists still load
+        f.write("[1")
+    assert _rows("resets")[0] == _r0
+    os.remove(receiver.CLEARED)
+
     # home Wi-Fi log upload, shown on the Overview and added to the export
     req = urllib.request.Request(base + "/upload?kind=homelog&drive=9", data=b'drive=9 up=40s time=2026-11-29T10:00:00Z mph=0 home_m=110 wifi=-70 heard=1s_ago "home Wi-Fi in view, not joining: 75-150 m from the home spot, not stopped yet"\n',
                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})

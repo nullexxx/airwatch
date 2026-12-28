@@ -123,7 +123,7 @@ const SSIDTarget ssidTargets[] = {
   // whose derived address the Cradlepoint prefix does not. LOW until more
   // sightings show these are always police.
   {"GRTC-MT",     "GRTC/Henrico unit", CAT_LOW_CONF,  MATCH_PREFIX},
-  {"GRTC-RADIO",  "GRTC/Henrico unit", CAT_LOW_CONF,  MATCH_EXACT},
+  {"GRTC-RADIO",  "GRTC/Henrico unit", CAT_LOW_CONF,  MATCH_PREFIX},   // "GRTC-Radio-5G", "GRTC-Radio2" too
   // [new] Cradlepoint factory SSIDs are "<model>-<3 hex digits>"
   {"IBR6",        "Cradlepoint IBR",   CAT_LOW_CONF,  MATCH_PREFIX},
   {"IBR9",        "Cradlepoint IBR",   CAT_LOW_CONF,  MATCH_PREFIX},

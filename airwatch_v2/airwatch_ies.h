@@ -66,6 +66,7 @@ static inline void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseRes
   initIeParseResult(out);
   if (!data || len == 0) return;
 
+  bool modemFrame = false;        // a WPS block so far was a home cable modem's
   size_t offset = 0;
   while (offset + 2 <= len) {
     const uint8_t tagId  = data[offset];
@@ -132,6 +133,7 @@ static inline void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseRes
             o += 4 + l;
           }
           consumerModem = wpsConsumerModem(model, name) || wpsConsumerModem(number, nullptr);
+          if (consumerModem) modemFrame = true;
         }
 
         size_t subOffset = 4;
@@ -188,6 +190,9 @@ static inline void parseRawIEsSingle(const uint8_t* data, size_t len, IeParseRes
         normalizeStringUpper(tempAttr);
         size_t hitIdx = 0;
         const WPSTarget* match = matchWPS(tempAttr, &hitIdx);
+        // A home cable modem's "Motorola" does not count here either.
+        if (match && (modemFrame || wpsConsumerModem(tempAttr, tempAttr)) &&
+            strcmp(match->label, "Motorola Device HW") == 0) match = nullptr;
         if (match && (!out.wpsMatch ||
                       (match->category == CAT_HIGH_CONF && out.wpsMatch->category != CAT_HIGH_CONF))) {
           out.wpsMatch    = match;

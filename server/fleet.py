@@ -33,7 +33,6 @@ SSID_TARGETS = [
     ('DIGI-TX54-', 'Digi vehicle router', 'maybe', 'prefix'),
     ('DIGI-TX64-', 'Digi vehicle router', 'maybe', 'prefix'),
     ('GOVT', 'Govt laptop', 'maybe', 'word'),
-    ('BRUQAB5YETHE', 'Axon-searched net?', 'maybe', 'exact'),
     ('M-RADIOCONFIG', 'Motorola RadioCfg', 'maybe', 'prefix'),
     ('STATE_POL', 'State Police', 'maybe', 'prefix'),
     ('GRTC-MT', 'GRTC/Henrico unit', 'maybe', 'prefix'),

@@ -11,7 +11,8 @@ SSID_TARGETS = [
     ('VISTA', 'Motorola Vista', 'maybe', 'prefix'),
     ('POLICE', 'Police Network', 'police', 'substring'),
     ('PATROL', 'Patrol Unit', 'police', 'substring'),
-    ('GETAC', 'Getac Unit', 'police', 'prefix'),
+    ('GETAC', 'Getac police unit', 'police', 'prefix_agency'),
+    ('GETAC', 'Getac Unit', 'maybe', 'prefix'),
     ('MDT-', 'Mobile Terminal', 'police', 'prefix'),
     ('COBAN', 'Coban Unit', 'police', 'prefix'),
     ('PANCAR', 'Panasonic Fleet', 'police', 'prefix'),
@@ -62,6 +63,9 @@ SSID_TARGETS = [
     ('ARBITRATOR', 'Arbitrator Video', 'maybe', 'substring'),
     ('BODYWORN', 'BodyWorn Cam', 'maybe', 'substring'),
 ]
+# agencyWords: with one of these a maker's name ('prefix_agency') is police
+AGENCY_WORDS = [('SHERIFF', 'substring'), ('STATE_POL', 'substring'), ('VSP', 'word'), ('VASP', 'word'),
+                ('PD', 'token_end')]
 # ignoredSsidTargets: (pattern, how it matches, the silenced router's label)
 FLEET_RULES = [
     ('FIRE', 'substring', 'Fire/EMS/school'),
@@ -109,6 +113,8 @@ def matches(text, pattern, how):
         return text == pattern
     if how == "prefix":
         return text.startswith(pattern)
+    if how == "prefix_agency":
+        return text.startswith(pattern) and any(matches(text, p, h) for p, h in AGENCY_WORDS)
     if how == "substring":
         return pattern in text
     n, i = len(pattern), text.find(pattern)

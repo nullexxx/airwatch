@@ -70,7 +70,9 @@ wps "JAXONS-LAPTOP" -> -
 wps "BROTHER PJ-773" -> PocketJet printer LOW
 wps "PJ-883" -> PocketJet printer LOW
 wps "PANASONIC" -> -
-wps "PANASONIC TOUGHBOOK 33" -> Panasonic Toughbook HIGH
+wps "PANASONIC TOUGHBOOK 33" -> Panasonic Toughbook LOW
+wps "PANASONIC TOUGHPAD FZ-G1" -> Panasonic Toughpad LOW
+wps "GETAC F110" -> Getac System HW LOW
 # a home cable modem's WPS block: its "Motorola" fields don't match (model, device name)
 modem "SBG6700AC" "" -> yes
 modem "SBG6900AC" "Motorola" -> yes
@@ -83,7 +85,7 @@ modem "MG90" "" -> no
 modem "MG755" "" -> no
 wps "MAXON-NAS" -> -
 wps "CRADLEPOINT IBR900" -> Cradlepoint HW LOW
-wps "PANASONIC TOUGHBOOK CF-33" -> Panasonic Toughbook HIGH
+wps "PANASONIC TOUGHBOOK CF-33" -> Panasonic Toughbook LOW
 wps "HP OFFICEJET" -> -
 
 # --- Bluetooth names (match-2) ---

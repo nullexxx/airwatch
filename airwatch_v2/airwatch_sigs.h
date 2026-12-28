@@ -177,9 +177,11 @@ const WPSTarget wpsTargets[] = {
   {"AIRLINK",     "Sierra AirLink HW", CAT_LOW_CONF,  MATCH_SUBSTRING},
   {"PEPWAVE",     "Pepwave HW",        CAT_LOW_CONF,  MATCH_SUBSTRING},
   {"PEPLINK",     "Peplink HW",        CAT_LOW_CONF,  MATCH_SUBSTRING},
-  {"GETAC",       "Getac System HW",   CAT_HIGH_CONF, MATCH_SUBSTRING},
-  {"TOUGHBOOK",   "Panasonic Toughbook",CAT_HIGH_CONF, MATCH_SUBSTRING},
-  {"TOUGHPAD",    "Panasonic Toughpad",CAT_HIGH_CONF, MATCH_SUBSTRING},
+  // Rugged computers: the device, not who owns it (utilities, EMS and the
+  // military use them too). MAYBE, as Getac's Bluetooth name is below.
+  {"GETAC",       "Getac System HW",   CAT_LOW_CONF,  MATCH_SUBSTRING},
+  {"TOUGHBOOK",   "Panasonic Toughbook",CAT_LOW_CONF, MATCH_SUBSTRING},
+  {"TOUGHPAD",    "Panasonic Toughpad",CAT_LOW_CONF,  MATCH_SUBSTRING},
   // Brother PocketJet in-car ticket printers by model, in WPS or a Wi-Fi Direct
   // name (the network names "DIRECT-..._PJ-773" are in airwatch_match.h). MAYBE.
   {"PJ-773",      "PocketJet printer", CAT_LOW_CONF,  MATCH_SUBSTRING},

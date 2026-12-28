@@ -8,7 +8,7 @@ Mark log:
   #NOTE drive=.. mark=.. saw=.. text=".."
 Alert journal:
   A drive=.. up=.. time=.. tier=.. src=.. mac=.. best=.. ... at=lat,lon mph=..
-    [hushed=stopped] [sound=off] why=[..]
+    [hushed=stopped|burst|radio] [sound=off] why=[..]
 An alert line (A, ALERT, EARLIER) that does not end in its why=[..] was cut: it is
 read as far as it is whole (cut_fields), and "cut" says so.
 """
@@ -336,7 +336,8 @@ def parse_alerts(text):
             "moved": _int(d.get("moved")), "cluster": d.get("cluster") == "yes",
             "asked": d.get("asked"), "wps": d.get("wps"), "raw": line,
             # shown and logged, but its sound was held back: stopped where it had beeped
-            # already (hushed=stopped), or this car sounds only some alerts (sound=off)
-            "hushed": d.get("hushed") == "stopped", "sound_off": d.get("sound") == "off", "cut": cut,
+            # already (hushed=stopped), another of a crowd or of the same router's radios had
+            # just beeped (burst, radio), or this car sounds only some alerts (sound=off)
+            "hushed": d.get("hushed") in ("stopped", "burst", "radio"), "sound_off": d.get("sound") == "off", "cut": cut,
         })
     return out

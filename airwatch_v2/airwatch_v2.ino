@@ -1061,7 +1061,8 @@ struct TrackedDevice {
   bool        quietCap;        // quiet-list router: LOW evidence counts as one tick only
   bool        quietSite;       // ... and it is quiet as an LE site (an agency network at its spot)
   bool        quietFire;       // ... or because it searches for a fire department's network (this device alone)
-  bool        hushed;          // its new-alert beep was held back: stopped, it beeped here already (journal hushed=stopped)
+  bool        hushed;          // its new-alert beep was held back (journal hushed=)
+  uint8_t     hushWhy;         // ... why: HushWhy, airwatch_hush.h
   bool        soundOff;        // no sound by ALERT_SOUND (journal sound=off)
   bool        sounded;         // it really was heard this encounter: jingle or heartbeat (mark log beeped=)
   uint8_t     mac[6];
@@ -2163,6 +2164,7 @@ static void printTimeline(Print& out, const TrackedDevice& d) {
 
 // No repeat MAYBE beeps while stopped: airwatch_hush.h (tested on a PC).
 BeepMemory beepMemory{};
+BurstMemory burstMemory{};                      // one beep for a yard of the same kind (airwatch_hush.h)
 uint32_t   hushedBeeps = 0;                     // beeps held back since power-on (telemetry)
 
 static bool stoppedWithFix(uint32_t now) { return gpsFixFresh(now) && gps.speedMph < HOME_STOPPED_MPH; }
@@ -2633,11 +2635,24 @@ static bool alertSoundAllowed(const TrackedDevice& d, uint8_t sound) {
 #endif
 }
 
+// Has another radio of the same router beeped for this one already?
+static bool routerSpoke(const TrackedDevice& d, uint8_t tier, uint32_t now) {
+  for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
+    const TrackedDevice& o = deviceCache[i];
+    if (&o == &d || !o.valid || o.suppressed) continue;
+    if (radioSpoke(o.sounded, o.hushed, o.announcedTier, tier, now - o.lastSeen, ENCOUNTER_GAP_MS) &&
+        macsAreSiblings(o.mac, d.mac)) return true;
+  }
+  return false;
+}
+
 static void announceDevice(TrackedDevice& d, uint32_t now) {
+  const bool unheard = d.soundPending && !d.sounded;   // its first sound waited for a louder one
   d.soundPending = false;
   if (d.suppressed) return;
   const uint8_t tier = d.tier;
-  if (tier > d.announcedTier) d.hushed = false;   // more serious than what was held back: a new alert
+  const bool rose = tier > d.announcedTier;
+  if (rose) d.hushed = false;   // more serious than what was held back: a new alert
   d.announcedTier = tier;
   if (!d.hasPos && gpsFixFresh(now)) setDevicePos(d);
   if (tier == TIER_NONE || tier > TIER_HIGH) return;
@@ -2654,12 +2669,26 @@ static void announceDevice(TrackedDevice& d, uint32_t now) {
     return;
   }
   d.soundOff = false;
-  if (sound < TIER_HIGH && beepHush(beepMemory, d.mac, now, stoppedWithFix(now), static_cast<float>(gps.lat),
-                                     static_cast<float>(gps.lon), d.bestRssi, sound)) {   // stopped where it beeped already
-    d.hushed = true;
-    ++hushedBeeps;
-    if (detLogReady()) printDeviceLine("[DET] HUSHED (stopped, beeped here already)", d, now);
-    return;
+  if (sound < TIER_HIGH) {
+    // Stopped where it beeped already; or, for a new alert only (one held back
+    // that is due now has been looked at by hushedBeepDue), its router's other
+    // radio has just beeped, or it is one more of a crowd.
+    const bool first = rose || (unheard && !d.hushed);
+    int why = -1;
+    if (beepHush(beepMemory, d.mac, now, stoppedWithFix(now), static_cast<float>(gps.lat),
+                 static_cast<float>(gps.lon), d.bestRssi, sound)) why = HUSH_STOPPED;
+    else if (first && routerSpoke(d, sound, now))                 why = HUSH_RADIO;
+    else if (first && burstHolds(burstMemory, d.label, now, sound)) why = HUSH_BURST;
+    if (why >= 0) {
+      d.hushed  = true;
+      d.hushWhy = static_cast<uint8_t>(why);
+      ++hushedBeeps;
+      if (detLogReady())
+        printDeviceLine(why == HUSH_STOPPED ? "[DET] HUSHED (stopped, beeped here already)"
+                        : why == HUSH_RADIO ? "[DET] HUSHED (its router's other radio beeped)"
+                                            : "[DET] HUSHED (one of a crowd)", d, now);
+      return;
+    }
   }
   const bool rateOk = !announcedOnce[sound] ||
                       ((now - lastAnnounceAt[sound]) >= ALERT_RETRIGGER_MS);
@@ -2695,6 +2724,7 @@ static void announceDevice(TrackedDevice& d, uint32_t now) {
     announcedLate[sound]  = d.hushed;
     d.hushed              = false;   // it beeped after all (e.g. it rose to POLICE)
     d.sounded             = true;
+    burstNote(burstMemory, d.label, now, sound);
     beepNote(beepMemory, d.mac, now, gpsFixFresh(now), static_cast<float>(gps.lat), static_cast<float>(gps.lon),
              d.bestRssi, sound);
     // Let the jingle finish before the heartbeat takes over.
@@ -4736,7 +4766,7 @@ static void journalAlert(const TrackedDevice& d, uint32_t now, bool ongoing, con
   if (ongoing)    w.print(" ongoing=yes");      // still in range (reboot, or its slot was needed)
   if (ended)      w.printf(" ended=%s", ended); // e.g. fleet: silenced as Fire/EMS mid-alert
   if (d.quietCap) w.print(d.quietFire ? " quiet=fire" : d.quietSite ? " quiet=site" : " quiet=router");   // why it was silent
-  if (d.hushed)   w.print(" hushed=stopped");   // its beep was held back: stopped where it beeped already
+  if (d.hushed)   w.printf(" hushed=%s", hushWhyText(d.hushWhy));   // its beep was held back, and why
   if (d.soundOff) w.print(" sound=off");        // ALERT_SOUND: this car does not sound alerts like it
   printAdvert(w, d);                            // Bluetooth: the advert it matched on
   printTimeline(w, d);
@@ -5201,6 +5231,9 @@ static inline void considerLabel(Sighting& s, const char* label, uint8_t rank) {
 // nearby is talking to it even though we did not hear it transmit.
 // receiver: the frame was sent to it over the air (address 1), not only
 // through a router on its behalf (addresses 3 and 4).
+// MINOR addresses were all drone makers' until "Axon? (WNC)" joined them.
+static bool minorIsDrone(const char* label) { return label && strstr(label, "Drone") != nullptr; }
+
 static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
                        const HeaderEvent& event, uint32_t now, bool receiver) {
   Sighting s{};
@@ -5244,7 +5277,7 @@ static const uint32_t V300_DASHCAM_OUIS[] = { 0x044A69, 0x0CC119, 0x10B06E, 0x2C
 // A Sony TV's Wi-Fi Direct network ("DIRECT-xx-BRAVIA"): Sony uses WNC Wi-Fi
 // modules, so its address matches "Axon? (WNC)". Quiet (still logged) when
 // the name says BRAVIA; every other WNC device, DIRECT- names included,
-// alerts as before (drive 228, Dec 2026).
+// ticks as MINOR (drive 228, Dec 2026).
 static bool sonyTvWnc(const MacPrefixTarget* p, const char* ssidText) {
   return p && ssidText && strcmp(p->label, "Axon? (WNC)") == 0 && strcasestr(ssidText, "BRAVIA") != nullptr;
 }
@@ -5475,7 +5508,9 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
                         isQuietMac(event.addr2, true);
     s.site     = atSite;
     s.quiet    = (isQuietSsid && s.ssidSeen) || isQuietMac(event.addr2, false) || atSite ||
-                 dashcamV300(event.addr2, ssidMatch) || (s.ssidSeen && sonyTvWnc(prefixMatch2, ssidText));
+                 dashcamV300(event.addr2, ssidMatch) || (s.ssidSeen && sonyTvWnc(prefixMatch2, ssidText)) ||
+                 (event.frameType == WIFI_PKT_MGMT && (event.subtype == 0x04 || joinFrame) && prefixMatch2 &&
+                  storeScannerAsks(prefixMatch2->label, ssidText));   // a shop's or uniform company's scanner
     s.fire     = fireAsks(fireAskers, FIRE_ASKERS, event.addr2);   // the fire department's laptop: MAYBE stays silent
     s.ssid     = s.ssidSeen ? ssidText : nullptr;   // its own name, not one it is asking for
     // The name it asked for, or joined (association / reassociation request): the
@@ -5492,7 +5527,7 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         s.reasons |= REASON_PREFIX_HIGH;
         considerLabel(s, prefixMatch2->label, LABEL_RANK_HIGH_PRF);
       } else if (prefixMatch2->category == CAT_MINOR) {
-        s.reasons |= REASON_PREFIX_LOW | REASON_DRONE;
+        s.reasons |= REASON_PREFIX_LOW | (minorIsDrone(prefixMatch2->label) ? REASON_DRONE : 0);
         considerLabel(s, prefixMatch2->label, LABEL_RANK_ECHO);
       } else {
         low = true;
@@ -5735,7 +5770,7 @@ static void bleEvaluateRaw(const uint8_t* le, bool isPublic, int8_t rssiIn,
     if (t) {
       ev.prefixIdx = static_cast<uint8_t>(idx);
       bleConsider(ev, matched, t->label, t->category,
-                  REASON_BLE_ADDR | (t->category == CAT_MINOR ? REASON_DRONE : 0));
+                  REASON_BLE_ADDR | (t->category == CAT_MINOR && minorIsDrone(t->label) ? REASON_DRONE : 0));
     }
   }
 
@@ -8444,13 +8479,29 @@ static void webPrintEvents(uint32_t now) {
 // only an exact match deletes the pending file. Anything not confirmed stays
 // and is sent first on the next arrival.
 
-static uint32_t crc32Update(uint32_t crc, const uint8_t* p, size_t n) {   // zlib-compatible
-  crc = ~crc;
-  while (n--) {
-    crc ^= *p++;
-    for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320UL & (0U - (crc & 1U)));
+// The whole file in PSRAM, or nullptr when it does not fit (it is then read
+// from the flash piece by piece, as before). The flash is slow next to the
+// Wi-Fi, and every log was read twice: for its checksum, then to send it.
+constexpr size_t UPLOAD_RAM_SPARE = 1024 * 1024;     // left for everything else, besides half the size again for the compressed copy
+static uint8_t* loadUpload(const char* path, size_t& size) {
+  File f = LittleFS.open(path, FILE_READ);
+  if (!f) return nullptr;
+  size = f.size();
+  if (size == 0 || !psramFound() || heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < size + size / 2 + UPLOAD_RAM_SPARE) {
+    f.close();
+    return nullptr;
   }
-  return ~crc;
+  uint8_t* mem = static_cast<uint8_t*>(ps_malloc(size));
+  size_t got = 0;
+  while (mem && got < size) {
+    const size_t n = f.read(mem + got, std::min<size_t>(size - got, 16384));
+    if (n == 0) break;
+    got += n;
+    feedLoopWatchdog();
+  }
+  f.close();
+  if (mem && got != size) { free(mem); mem = nullptr; }
+  return mem;
 }
 
 static bool fileCrc(const char* path, size_t& size, uint32_t& crc) {
@@ -8507,23 +8558,24 @@ static void uploadProbeCompression() {
   uploadSeen     = reply.indexOf("seen") >= 0;
 }
 
-// The whole file, deflated into a PSRAM buffer; nullptr on any trouble (the
-// caller then sends it plain).
-static uint8_t* deflateFile(const char* path, size_t size, size_t& outLen) {
+// The whole file (mem: already read, or nullptr), deflated into a PSRAM
+// buffer; nullptr on any trouble (the caller then sends it plain).
+static uint8_t* deflateFile(const char* path, const uint8_t* mem, size_t size, size_t& outLen) {
   tdefl_compressor* c = static_cast<tdefl_compressor*>(ps_malloc(sizeof(tdefl_compressor)));
   size_t cap = size / 3 + 65536;
   uint8_t* out = static_cast<uint8_t*>(ps_malloc(cap));
-  File f = LittleFS.open(path, FILE_READ);
-  bool good = c && out && f &&
+  File f;
+  if (!mem) f = LittleFS.open(path, FILE_READ);
+  bool good = c && out && (mem || f) &&
               tdefl_init(c, nullptr, nullptr, TDEFL_WRITE_ZLIB_HEADER | 64) == TDEFL_STATUS_OKAY;
   static uint8_t in[4096];
   outLen = 0;
   size_t readTotal = 0;
   while (good) {
-    size_t n = f.read(in, sizeof(in));
+    size_t n = mem ? std::min(size - readTotal, sizeof(in)) : f.read(in, sizeof(in));
+    const uint8_t* p = mem ? mem + readTotal : in;
     readTotal += n;
     const bool last = (n == 0) || readTotal >= size;
-    const uint8_t* p = in;
     size_t left = n;
     uint32_t spins = 0;
     for (;;) {
@@ -8608,18 +8660,28 @@ class UploadSource : public Stream {
 static bool uploadFile(const char* path, const char* kind, bool zblocks = false) {
   size_t size = 0;
   uint32_t crc = 0;
-  if (!fileCrc(path, size, crc)) return false;
+  uint8_t* mem = loadUpload(path, size);
+  if (mem) {
+    for (size_t at = 0; at < size; at += 65536) {
+      crc = crc32Update(crc, mem + at, std::min<size_t>(size - at, 65536));
+      feedLoopWatchdog();
+    }
+  } else if (!fileCrc(path, size, crc)) {
+    return false;
+  }
   if (size == 0) return true;                       // nothing to keep
   if (zblocks && !uploadZblocks) {
     Console.printf("[UPLOAD] %s: the receiver is too old to unpack compressed logs - kept on the board; "
                    "update the receiver\n", kind);
+    free(mem);
     return false;
   }
 
   size_t zLen = 0;
-  uint8_t* z = (!zblocks && uploadCompress && size >= COMPRESS_MIN_BYTES) ? deflateFile(path, size, zLen) : nullptr;
+  uint8_t* z = (!zblocks && uploadCompress && size >= COMPRESS_MIN_BYTES) ? deflateFile(path, mem, size, zLen) : nullptr;
+  if (z) { free(mem); mem = nullptr; }              // sent from the compressed copy
   File f;
-  if (!z) {
+  if (!z && !mem) {
     f = LittleFS.open(path, FILE_READ);
     if (!f) return false;
   }
@@ -8635,18 +8697,20 @@ static bool uploadFile(const char* path, const char* kind, bool zblocks = false)
     snprintf(url + urlLen, sizeof(url) - urlLen, "&low=%lu", static_cast<unsigned long>(driveMapLow));
   HTTPClient http;
   http.setTimeout(10000);     // 10 s with nothing moving: give up (the files are kept for next time)
-  if (!http.begin(url)) { if (f) f.close(); free(z); return false; }
+  if (!http.begin(url)) { if (f) f.close(); free(z); free(mem); return false; }
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
   http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
   if (z)       http.addHeader("X-AirWatch-Encoding", "zlib");
   if (zblocks) http.addHeader("X-AirWatch-Encoding", "zblocks");
-  UploadSource src(z ? nullptr : &f, z, z ? zLen : size);
+  const uint8_t* from = z ? z : mem;                // neither: from the flash
+  UploadSource src(from ? nullptr : &f, from, z ? zLen : size);
   const int code = http.sendRequest("POST", &src, z ? zLen : size);
   const String reply = (code > 0) ? http.getString() : String();
   http.end();
   receiverAnswer(code);
   if (f) f.close();
   free(z);
+  free(mem);
 
   unsigned long gotBytes = 0, gotCrc = 0;
   const bool ok = (code == 200) &&
@@ -8712,6 +8776,16 @@ static bool uploadHasNews() {
   return false;
 }
 
+// The full record still on the board, in bytes (0: none).
+static size_t seenBytesLeft() { return logFileSize(SEEN_Z_PATH) + logFileSize(SEEN_Z_PENDING_PATH); }
+
+// Everything but the full record went (uploadFullRecord needs to know).
+static bool uploadMainOk = false, uploadSideFailed = false;
+
+// The small logs first. The full record is most of the bytes: it goes after
+// the arrival report and the update check (maintTick), so an ignition switched
+// off in the middle of it no longer costs those two as well (drives 1000050 to
+// 1000058, Dec 2026: no report, no update check, no word of what was missing).
 // Returns whether it tried (false: nothing new, nothing sent).
 static bool uploadOnArrival(uint32_t now) {
   if (!markLogReady) return false;
@@ -8748,6 +8822,26 @@ static bool uploadOnArrival(uint32_t now) {
          uploadLog(SAMPLES_PATH, SAMPLES_PENDING_PATH, "samples") &&
          uploadLog(SAMPLES_Z_PATH, SAMPLES_Z_PENDING_PATH, "samples", true);
   }
+  // Crash / brownout history: on its own, so a receiver too old to accept it
+  // never makes the main upload look failed. Its lines can still hold the old
+  // drive number, so one that does not go keeps the renumbering (driveAllSent).
+  uploadSideFailed = false;
+  for (int pass = 0; pass < 2 && ok; ++pass)
+    if (!uploadLog(RESET_LOG_PATH, RESETS_PENDING_PATH, "resets")) { uploadSideFailed = true; break; }
+  for (int pass = 0; pass < 2 && ok; ++pass)
+    if (!uploadLog(HOME_LOG_PATH, HOME_LOG_PENDING_PATH, "homelog")) { uploadSideFailed = true; break; }
+  uploadMainOk = ok;
+  return true;
+}
+
+// The full record, and the last word on the whole upload. Only after
+// uploadOnArrival() tried.
+static void uploadFullRecord() {
+  bool ok = uploadMainOk;
+  if (ok && uploadSeen && seenBytesLeft() > 0) {
+    showNotice("UPLOADING", "full record", millis());
+    refreshDisplay(true);
+  }
   // The full record: on its own, so a receiver too old for it never makes the
   // main upload look failed. It stays on the board until one takes it.
   // Twice, like the others: it is the biggest and goes last, so it is the one an
@@ -8766,16 +8860,8 @@ static bool uploadOnArrival(uint32_t now) {
   const bool seenLeft = seenOnBoard();
   if (ok && !uploadSeen && seenLeft)
     Console.println(F("[UPLOAD] seen: the receiver is too old for the full record - kept on the board; update the receiver"));
-  // Crash / brownout history: on its own, so a receiver too old to accept it
-  // never makes the main upload look failed. Its lines can still hold the old
-  // drive number, so one that does not go keeps the renumbering (driveAllSent).
-  bool sideFailed = false;
-  for (int pass = 0; pass < 2 && ok; ++pass)
-    if (!uploadLog(RESET_LOG_PATH, RESETS_PENDING_PATH, "resets")) { sideFailed = true; break; }
-  for (int pass = 0; pass < 2 && ok; ++pass)
-    if (!uploadLog(HOME_LOG_PATH, HOME_LOG_PENDING_PATH, "homelog")) { sideFailed = true; break; }
   // Not the live home log: new lines, under the new number, can land at any time.
-  if (driveAllSent(ok, seenLeft, sideFailed,
+  if (driveAllSent(ok, seenLeft, uploadSideFailed,
                    LittleFS.exists(RESETS_PENDING_PATH) || LittleFS.exists(HOME_LOG_PENDING_PATH))) {
     driveMapClear();          // nothing under the old drive number is left on the board
     driveLowSet(bootCount);   // ... or from any drive before this one
@@ -8785,7 +8871,6 @@ static bool uploadOnArrival(uint32_t now) {
              !ok ? "kept, retry next time" : seenLeft ? "full record kept" : "logs cleared", millis());
   if (!ok) audioPlay(JINGLE_MARK_NOTHING, sizeof(JINGLE_MARK_NOTHING) / sizeof(Note),
                      AUDIO_PRIO_BOOT, millis());   // two long beeps: not sent, still on the board
-  return true;
 }
 
 // <receiver>/<path>: UPLOAD_URL without its "/upload".
@@ -8795,6 +8880,20 @@ static String serverUrl(const char* path) {
   if (cut > 0) url = url.substring(0, cut);
   url += path;
   return url;
+}
+
+// Between two frames the Wi-Fi radio sleeps until the router's next beacon (up
+// to 0.1 s, "modem sleep"), and with the small send window of this chip's
+// network code every pause is felt: uploads went at about 100 KB/s at -62 dBm
+// and at -82 dBm alike (Dec 2026). Sleep cannot simply be switched off with
+// Bluetooth in the build (the driver stops the board); this keeps the radio on
+// while Bluetooth is paused for the transfers anyway.
+static void wifiStayAwake(bool on) {
+  static bool held = false;
+  if (on == held) return;
+  const esp_err_t err = on ? esp_wifi_force_wakeup_acquire() : esp_wifi_force_wakeup_release();
+  if (err == ESP_OK) held = on;
+  else Console.printf("[HOME] Wi-Fi %s: %s\n", on ? "could not be kept awake" : "stays awake", esp_err_to_name(err));
 }
 
 // The drive number (airwatch_drive.h): before the uploads, so this drive's
@@ -8884,6 +8983,9 @@ static void fetchQuietList() {
 // One line about this arrival, so slow syncs can be traced to a stage:
 // heard -> started joining -> joined -> uploads done, and the previous
 // arrival's update download (the board restarts after one, so it comes now).
+// Sent before the full record, saying how much of it is left (left=), and once
+// more after it. id= is the same in both: the receiver shows them as one, and
+// an arrival whose second report never came as cut short (arrivals_read).
 static void sendArrivalReport(uint32_t uploadMs) {
   File f = LittleFS.open("/arrival.txt", FILE_WRITE);
   if (!f) return;
@@ -8897,6 +8999,7 @@ static void sendArrivalReport(uint32_t uploadMs) {
            arrivalWasFast ? 1 : 0,
            static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
            static_cast<unsigned long>(uploadMs), static_cast<unsigned long>(uploadBytesSent));
+  f.printf(" id=%lu left=%u", static_cast<unsigned long>(arrivalStartAt), static_cast<unsigned>(seenBytesLeft()));
   if (arrivalArea[0]) f.printf(" area=%s", arrivalArea);
   if (arrivalHomeM >= 0) f.printf(" home_m=%d", arrivalHomeM);
   // Lowest free stack since start, now that the way in and the uploads are done:
@@ -9523,19 +9626,31 @@ static void maintTick(uint32_t now) {
         uploadBytesSent = 0;
         receiverGone = false;
         syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
+        wifiStayAwake(true);
         const bool uploaded = uploadOnArrival(now);
-        const uint32_t upMs = millis() - upStart;
-        fetchQuietList();
-        if (uploaded && receiverReachable()) sendArrivalReport(upMs);   // nothing sent: no arrival to report
+        uint32_t upMs = millis() - upStart;
+        const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
+        if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
 #if !AUTO_UPDATE
         homeProofAsk();                 // no update check to prove a new build: one question instead
 #endif
 #if AUTO_UPDATE
-        checkForUpdate(millis());       // restarts if there was one: the helpers follow next time
-#if ENABLE_LINK
+        checkForUpdate(millis());       // restarts if there was one: the full record and the helpers follow then
+        uploadPause();                  // a failed update switched Bluetooth back on
+#endif
+        if (uploaded) {
+          const uint32_t bigStart = millis();
+          uploadFullRecord();
+          upMs += millis() - bigStart;
+          if (receiverReachable()) sendArrivalReport(upMs);   // nothing sent: no arrival to report
+        }
+        // Last: the receiver answers only once it has gone through what was just
+        // sent (7 s after drive 301's), and everything else used to wait for it.
+        fetchQuietList();
+#if AUTO_UPDATE && ENABLE_LINK
         linkUpdateHelpers();
 #endif
-#endif
+        wifiStayAwake(false);
         maintLastRequestAt = millis();
 #endif
         uploadResume();                 // Bluetooth back on (paused since the join started)

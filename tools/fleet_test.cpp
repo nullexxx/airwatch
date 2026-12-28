@@ -82,6 +82,19 @@ int main(int argc, char** argv) {
       std::cerr << "TOKEN_START: \"" << c.text << "\" vs " << c.pat << " should be " << (c.want ? "a match" : "no match") << "\n";
     }
   }
+  // a store's or uniform company's own scanner: Zebra's address and that name, both
+  const struct { const char* label; const char* asks; bool want; } scanners[] = {
+    {"Zebra Device", "CintasHandheld", true}, {"Zebra Device", "Walmartwifi", true},
+    {"Zebra Device", "HenricoPD", false},     {"Zebra Device", "Cin", false},
+    {"Zebra Device", "", false},              {"Zebra Device", nullptr, false},
+    {"Cradlepoint GW", "CintasHandheld", false}, {nullptr, "CintasHandheld", false},
+  };
+  for (const auto& c : scanners) {
+    if (storeScannerAsks(c.label, c.asks) != c.want) {
+      ++wrong;
+      std::cerr << "scanner: " << (c.label ? c.label : "-") << " asking for \"" << (c.asks ? c.asks : "-") << "\" is wrong\n";
+    }
+  }
   std::cout << n << " names checked against the board's code";
   if (!todo.empty()) {
     std::cout << "; " << proposals << " where today's rules and what they should do differ:\n";

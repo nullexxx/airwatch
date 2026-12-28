@@ -105,3 +105,6 @@ AB30 Home                 | none   | none   | no dash
 # --- not caught here, not police either (harmless): a fixed one is quieted by the review page
 NextDVP-U12345            | none   | none   | roadside traffic-signal detection: no longer alerts (Dec 2026)
 BUSINESS CENTER           | none   | none   |
+Walmartwifi               | fleet  | fleet  | a store's Zebra access points (drive 297)
+Walmartwifi_2.4           | fleet  | fleet  |
+Not Walmart               | none   | none   | only at the start of a name

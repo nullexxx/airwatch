@@ -236,8 +236,14 @@ def arrivals_read():
     """The board's timing report for each arrival home (newest first): how long it
     took to start joining, to join, and to upload, so a slow sync shows its stage.
     The newest 15, and every other car's newest one: the review page checks each
-    car's last arrival, however often the others came home since."""
+    car's last arrival, however often the others came home since.
+    A board with a full record to send reports before it and again after it, with
+    the same id=: one row here, the later report's. left = bytes of the full
+    record still on the board at that report; big = where they are now: "waiting"
+    (it was cut short, or is still being sent) or "sent" (a later arrival of that
+    car left nothing behind). None when nothing was left."""
     out, more = [], {c["index"] for c in cars_read()}      # more: cars not seen yet
+    twice, cleared = {}, set()      # reports with an id; cars whose later arrival left nothing on the board
     for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
         for fn in sorted(os.listdir(os.path.join(DATA, day)), reverse=True):
             if not re.search(r"_arrival(?:_\d+)?\.log$", fn):      # also the second one of a second (_2.log)
@@ -255,14 +261,26 @@ def arrivals_read():
                         continue
                     more.discard(car)
                     num = lambda k: int(d[k]) if d.get(k, "").lstrip("-").isdigit() else None
-                    out.append({"id": f"{day}/{fn}", "at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
-                                "wait_ms": num("heard_to_join_start"), "join_ms": num("join"),
-                                "assoc_ms": num("assoc"),
-                                "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
-                                "upload_ms": num("upload"), "bytes": num("bytes"),
-                                "update_ms": num("last_update"), "update_bytes": num("last_update_bytes"),
-                                "area": d.get("area"), "home_m": num("home_m"),
-                                "loop_stack": num("loop_stack")})
+                    left = num("left")
+                    big = None if not left else "sent" if car in cleared else "waiting"
+                    if left == 0:
+                        cleared.add(car)
+                    row = {"id": f"{day}/{fn}", "at": f"{day} {fn[:2]}:{fn[2:4]}", "drive": num("drive"),
+                           "wait_ms": num("heard_to_join_start"), "join_ms": num("join"),
+                           "assoc_ms": num("assoc"),
+                           "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
+                           "upload_ms": num("upload"), "bytes": num("bytes"),
+                           "update_ms": num("last_update"), "update_bytes": num("last_update_bytes"),
+                           "area": d.get("area"), "home_m": num("home_m"),
+                           "loop_stack": num("loop_stack"), "left": left, "big": big}
+                    key = (d.get("drive"), d.get("id"))
+                    if d.get("id") and key in twice:       # the report before the full record: only what the later one lacks
+                        for k, v in row.items():
+                            if twice[key][k] is None and k != "big":
+                                twice[key][k] = v
+                        continue
+                    twice[key] = row
+                    out.append(row)
             if len(out) >= 15 and not more:
                 return out
     return out

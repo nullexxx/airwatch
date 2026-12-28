@@ -25,6 +25,21 @@ constexpr uint8_t ZLOG_VERSION = 1;
 constexpr size_t  ZLOG_FRAME   = 8;
 constexpr uint32_t ZLOG_MAX_BLOCK = 8UL * 1024UL * 1024UL;   // anything bigger is not a frame
 
+// CRC-32 as zlib's, half a byte at a time (the board's uploads: a full record
+// is megabytes, and bit by bit took a good part of a second for each).
+static inline uint32_t crc32Update(uint32_t crc, const uint8_t* p, size_t n) {
+  static const uint32_t T[16] = {
+    0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+    0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C};
+  crc = ~crc;
+  while (n--) {
+    crc ^= *p++;
+    crc = (crc >> 4) ^ T[crc & 15];
+    crc = (crc >> 4) ^ T[crc & 15];
+  }
+  return ~crc;
+}
+
 // A growable byte buffer; grow(old, newCap) is realloc (PSRAM on the board).
 struct ZlogBuf {
   uint8_t* p = nullptr;

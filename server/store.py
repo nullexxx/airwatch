@@ -1932,6 +1932,8 @@ class Store:
                 r["end"] = iso_plus_s(r["time"], r["dur"])
                 # its new-alert beep was held back: stopped where it had beeped already (newer firmware)
                 r["hushed"] = bool(r["hushed"])
+                if r["hushed"]:             # stopped, burst (one of a crowd) or radio (its router's other one beeped)
+                    r["hush_why"] = (re.findall(r" hushed=(\w+)", r.get("raw") or "") or ["stopped"])[0]
                 r["sound_off"] = bool(r["sound_off"])      # that car only sounds sure things
                 r["advert"] = self._advert(r.pop("raw", None))
             freq = [dict(r) for r in c.execute(

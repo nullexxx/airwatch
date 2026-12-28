@@ -19,6 +19,12 @@ Promote one (as MAYBE first) when it has 3+ separate police places on 3+ drives,
 is rarely heard at those places without police, few or no "nothing there"
 presses, and a low rate in the full record (stays per hour).
 
+## Lowered
+
+- **WNC `28:24:FF` ("Axon? (WNC)"):** 14 alerts by Dec 28, 2026, none at a police
+  sighting; the one that named itself was a conference room display. MINOR (one
+  tick) instead of MAYBE.
+
 ## Checked and kept (the backtester disagreed with a review)
 
 - **CalAmp `00:0A:99`:** police 5 of 25 (3 new), "nothing there" 0, samples

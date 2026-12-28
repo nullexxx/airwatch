@@ -80,8 +80,10 @@ const MacPrefixTarget prefixTargets[] = {
   // Unconfirmed Axon addresses listed by SquachWatch-CYD. E4:05:40 is not in
   // the IEEE registry at all; 28:24:FF belongs to WNC, a contract maker that
   // builds for many brands. LOW so the logs can show whether they earn it.
+  // WNC did not: 14 alerts by Dec 28, 2026, none at a police sighting, the one
+  // that gave its name a "conf room display". MINOR since then: one tick.
   {0xE40540ULL,    24, "Axon? (unreg.)",     CAT_LOW_CONF},
-  {0x2824FFULL,    24, "Axon? (WNC)",        CAT_LOW_CONF},
+  {0x2824FFULL,    24, "Axon? (WNC)",        CAT_MINOR},
 
   // Rugged terminals / in-car video
   {0x001987ULL,    24, "Panasonic Mobile",   CAT_LOW_CONF},  // Panasonic Mobile Communications
@@ -164,7 +166,7 @@ const MacPrefixTarget prefixTargets[] = {
   {0x00409DULL,    24, "Digi vehicle router", CAT_LOW_CONF},  // Digi International ("DigiBoard")
   {0xA8C0EAULL,    24, "Pepwave Router",     CAT_LOW_CONF},  // Pepwave Limited        [new]
 
-  // --- MINOR: one tick only ---
+  // --- MINOR: one tick only (and "Axon? (WNC)" above) ---
   {0x381D14ULL,    24, "Skydio Drone",       CAT_MINOR}      // Skydio: police drone programs
 };
 constexpr size_t NUM_PREFIX_TARGETS = sizeof(prefixTargets) / sizeof(prefixTargets[0]);

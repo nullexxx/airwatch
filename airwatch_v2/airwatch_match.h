@@ -24,8 +24,11 @@ enum MatchMode : uint8_t {
   MATCH_SUBSTRING,
   MATCH_WORD,        // pattern with no letter directly before or after it
   MATCH_TOKEN_END,   // pattern with no letter directly after it
-  MATCH_TOKEN_START  // pattern with no letter directly before it ("AXON3", not "JAXON")
+  MATCH_TOKEN_START, // pattern with no letter directly before it ("AXON3", not "JAXON")
+  MATCH_PREFIX_AGENCY // MATCH_PREFIX, and the name gives a police agency too (nameGivesAgency)
 };
+
+static inline bool nameGivesAgency(const char* text);
 
 // One pattern test, shared by the SSID, ignore-list and WPS matchers.
 // text must already be upper-cased.
@@ -35,6 +38,8 @@ static inline bool patternMatches(const char* text, const char* pattern, MatchMo
       return strcmp(text, pattern) == 0;
     case MATCH_PREFIX:
       return strncmp(text, pattern, strlen(pattern)) == 0;
+    case MATCH_PREFIX_AGENCY:
+      return strncmp(text, pattern, strlen(pattern)) == 0 && nameGivesAgency(text);
     case MATCH_SUBSTRING:
       return strstr(text, pattern) != nullptr;
     case MATCH_WORD:
@@ -55,6 +60,23 @@ static inline bool patternMatches(const char* text, const char* pattern, MatchMo
   return false;
 }
 
+// Police agency words that make an equipment maker's network name POLICE
+// ("GETAC-HPD-12", "GETAC-SHERIFF-4"): MATCH_PREFIX_AGENCY. POLICE, PATROL and
+// COVA-VASP are POLICE wherever they stand (ssidTargets), so they are not here.
+struct AgencyWord { const char* pattern; MatchMode mode; };
+const AgencyWord agencyWords[] = {
+  {"SHERIFF",   MATCH_SUBSTRING},
+  {"STATE_POL", MATCH_SUBSTRING},
+  {"VSP",       MATCH_WORD},
+  {"VASP",      MATCH_WORD},
+  {"PD",        MATCH_TOKEN_END}      // "PD", "HPD", "PD12", not "PDX"
+};
+static inline bool nameGivesAgency(const char* text) {
+  for (const AgencyWord& w : agencyWords)
+    if (patternMatches(text, w.pattern, w.mode)) return true;
+  return false;
+}
+
 struct SSIDTarget {
   const char* pattern;
   const char* label;
@@ -69,7 +91,10 @@ const SSIDTarget ssidTargets[] = {
   {"VISTA",       "Motorola Vista",    CAT_LOW_CONF,  MATCH_PREFIX},    // LOW: "Vista..." apartments, hotels
   {"POLICE",      "Police Network",    CAT_HIGH_CONF, MATCH_SUBSTRING},
   {"PATROL",      "Patrol Unit",       CAT_HIGH_CONF, MATCH_SUBSTRING},   // POLICE (owner's call: false alarms over misses)
-  {"GETAC",       "Getac Unit",        CAT_HIGH_CONF, MATCH_PREFIX},
+  // Getac makes rugged computers; utilities, EMS and the military use them too, so
+  // the maker's name alone is MAYBE. POLICE when the name gives an agency as well.
+  {"GETAC",       "Getac police unit", CAT_HIGH_CONF, MATCH_PREFIX_AGENCY},
+  {"GETAC",       "Getac Unit",        CAT_LOW_CONF,  MATCH_PREFIX},
   {"MDT-",        "Mobile Terminal",   CAT_HIGH_CONF, MATCH_PREFIX},
   {"COBAN",       "Coban Unit",        CAT_HIGH_CONF, MATCH_PREFIX},
   {"PANCAR",      "Panasonic Fleet",   CAT_HIGH_CONF, MATCH_PREFIX},

@@ -58,6 +58,10 @@ assert strength("HIGH", "Wi-Fi network name", "VA State Police") == "agency netw
 assert strength("HIGH", "Wi-Fi address", "Axon") == "police equipment ID"
 # a rugged laptop identified is the equipment, not the agency; a known unit is learned, not a signature
 assert strength("HIGH", "WPS", "Panasonic Toughbook") == "equipment family" == strength("HIGH", "WPS", "Getac System HW")
+assert strength("LOW", "WPS", "Panasonic Toughbook") == "equipment family" == strength("LOW", "WPS", "Getac System HW")
+assert strength("LOW", "Wi-Fi network name", "Getac Unit") == "possible"        # the maker's name alone
+assert strength("HIGH", "Wi-Fi network name", "Getac police unit") == "police-type name" == \
+    strength("HIGH", "Wi-Fi network name + WPS", "Getac police unit")           # the agency in the name
 assert strength("HIGH", "Wi-Fi address", "Known police unit") == "known unit"
 assert strength("HIGH", "Wi-Fi address", "Axon? (WNC)") == "possible"           # uncertain ID: never more
 assert strength("HIGH", "Wi-Fi address + network name", "Police Dept") == "police-type name"
@@ -1446,10 +1450,13 @@ def _tab(name):
     return _h[i:_h.index("};", i)]
 _cat = {"CAT_HIGH_CONF": "police", "CAT_LOW_CONF": "maybe", "CAT_MINOR": "minor"}
 _mode = {"MATCH_EXACT": "exact", "MATCH_PREFIX": "prefix", "MATCH_SUBSTRING": "substring",
-         "MATCH_WORD": "word", "MATCH_TOKEN_END": "token_end", "MATCH_TOKEN_START": "token_start"}
+         "MATCH_WORD": "word", "MATCH_TOKEN_END": "token_end", "MATCH_TOKEN_START": "token_start",
+         "MATCH_PREFIX_AGENCY": "prefix_agency"}
 assert [(p, l, _cat[c], _mode[m]) for p, l, c, m in re.findall(
     r'\{"([^"]*)",\s*"([^"]*)",\s*(CAT_\w+),\s*(MATCH_\w+)\}', _tab("const SSIDTarget ssidTargets[]"))] == \
     [tuple(t) for t in _fl.SSID_TARGETS], "server/fleet.py SSID_TARGETS differs from airwatch_match.h"
+assert [(p, _mode[m]) for p, m in re.findall(r'\{"([^"]*)",\s*(MATCH_\w+)\}', _tab("const AgencyWord agencyWords[]"))] == \
+    [tuple(t) for t in _fl.AGENCY_WORDS], "server/fleet.py AGENCY_WORDS differs from airwatch_match.h"
 _flab = dict(re.findall(r'constexpr char (FLEET_\w+)\[\]\s*=\s*"([^"]*)"', _h))
 assert [(p, _mode[m], _flab[l]) for p, m, l in re.findall(r'\{"([^"]*)",\s*(MATCH_\w+),\s*(FLEET_\w+)\}',
                                                _tab("const IgnoredSSIDTarget ignoredSsidTargets[]"))] == \

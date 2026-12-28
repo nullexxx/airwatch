@@ -807,6 +807,7 @@ LABELS = {
     "Harris Govt": (_E["radio"], "either", True), "L-3 Comms": (_E["radio"], "either", True),
     "Cobham Tactical": ("Tactical radio / video link", "either", True),
     # computers, terminals, mounts
+    "Getac police unit": (_E["named"], "either", False),      # "GETAC-HPD-12": the agency in the name is what counts
     "Getac Unit": (_E["laptop"], "either", False), "Getac System HW": (_E["laptop"], "either", False),
     "Getac BLE": (_E["laptop"], "either", True), "Panasonic Toughbook": (_E["laptop"], "either", False),
     "Panasonic Toughpad": (_E["laptop"], "either", False),
@@ -884,8 +885,9 @@ def strength(tier, ev, label=None):
     if uncertain:
         return "possible"            # "Axon? (WNC)", "Motorola Solutions": the identification is the doubt
     ident = any(k in ev for k in ("address", "service", "WPS", "Remote ID")) or ev.startswith("BT name")
-    if tier == "HIGH" and ident and eq in FAMILY_ONLY:
-        return "equipment family"    # a Getac or Toughbook identified: police use them a lot, so do others
+    if ident and eq in FAMILY_ONLY:
+        return "equipment family"    # a Getac or Toughbook identified (MAYBE; POLICE in logs before Dec 28,
+                                     # 2026): police use them a lot, so do others. Its network name alone isn't
     if tier == "HIGH" and ident:
         return "police equipment ID"
     if tier == "HIGH" and ev == "BT company":

@@ -104,6 +104,20 @@ AB3-X123456               | maybe  | maybe  | Axon Body 3? (unconfirmed)
 ab4-x123456               | maybe  | maybe  | Axon Body 4? (unconfirmed)
 CAB3-Guest                | none   | none   | not at the start of the name
 AB30 Home                 | none   | none   | no dash
+# --- Getac: a computer maker's name is MAYBE, with a police agency in the same name POLICE
+GETAC                     | maybe  | maybe  | the maker alone
+Getac-F110-1234           | maybe  | maybe  |
+GETAC-PDX-04              | maybe  | maybe  | PD runs on into a letter
+GETAC-FIRE-12             | fleet  | fleet  | a fire department's
+GETAC-POLICE-12           | police | police |
+Getac Patrol 7            | police | police |
+GETAC-PD-12               | police | police | "PD-" alone is POLICE only at the start of a name
+GETAC-HPD12               | police | police |
+GETAC-SHERIFF-4           | police | police | Sheriff without Getac stays MAYBE
+GETAC_VSP_201             | police | police |
+GETAC-STATE_POL-3         | police | police |
+GETAC-SHERIFF-RESCUE      | police | police | a fleet word does not silence it
+HPD12-GETAC               | none   | none   | Getac names start with GETAC, as before
 # --- not caught here, not police either (harmless): a fixed one is quieted by the review page
 NextDVP-U12345            | none   | none   | roadside traffic-signal detection: no longer alerts (Dec 2026)
 BUSINESS CENTER           | none   | none   |

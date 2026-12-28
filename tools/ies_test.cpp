@@ -171,13 +171,13 @@ int main() {
     CHECK(!r.wpsMatch);
     r = parse(wps(wpsAttr(0x1011, std::string("Getac \"B360\"\x01\xFF"))));   // logged between quotes: made printable
     CHECK(label(r) == "Getac System HW" && strcmp(r.wpsText, "Getac .B360...") == 0);
-    r = parse(wps(wpsAttr(0x1021, "Cradlepoint") + wpsAttr(0x1023, "Getac")));    // the stronger one wins, in either order
-    CHECK(label(r) == "Getac System HW" && strcmp(r.wpsText, "Getac") == 0);
-    r = parse(wps(wpsAttr(0x1021, "Getac") + wpsAttr(0x1023, "Cradlepoint")));
-    CHECK(label(r) == "Getac System HW" && strcmp(r.wpsText, "Getac") == 0);
+    r = parse(wps(wpsAttr(0x1021, "Getac") + wpsAttr(0x1023, "WatchGuard")));    // the stronger one wins, in either order
+    CHECK(label(r) == "WatchGuard HW" && strcmp(r.wpsText, "WatchGuard") == 0);
+    r = parse(wps(wpsAttr(0x1021, "WatchGuard") + wpsAttr(0x1023, "Getac")));
+    CHECK(label(r) == "WatchGuard HW" && strcmp(r.wpsText, "WatchGuard") == 0);
     const Bytes first = wps(wpsAttr(0x1021, "Sierra Wireless"));
-    r = parse(first + wps(wpsAttr(0x1023, "Toughbook")));          // two blocks: the first one's place, the best match
-    CHECK(r.wpsStart == 0 && r.wpsEnd == static_cast<int16_t>(first.size()) && label(r) == "Panasonic Toughbook");
+    r = parse(first + wps(wpsAttr(0x1023, "WatchGuard")));         // two blocks: the first one's place, the best match
+    CHECK(r.wpsStart == 0 && r.wpsEnd == static_cast<int16_t>(first.size()) && label(r) == "WatchGuard HW");
   }
 
   // --- a home cable modem's "Motorola" is not Motorola Solutions ---

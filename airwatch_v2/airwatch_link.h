@@ -176,10 +176,13 @@ struct __attribute__((packed)) LinkWifiHdr {
   int8_t   rssi;
   uint8_t  pktType;          // 0 management, 2 data (read from the frame itself)
   uint8_t  reserved;
-  uint16_t sigLen;           // the frame's length as received (with the 4-byte FCS): for the record
-  // then min(sigLen, what fits) bytes of the frame. The 5 GHz board sends 4 bytes
-  // more than the main board reads (36 + 1028 + 4), so the bytes that arrive
-  // already tell a cut-short frame apart (ie_over=, no FCS trim) without sigLen.
+  uint16_t sigLen;           // the frame's length as received (with the 4-byte FCS)
+  // then min(sigLen, what fits) bytes of the frame. sigLen is how the main board
+  // knows whether the bytes end in an FCS: when fewer arrive than sigLen they do
+  // not (the helper's driver kept only part of the frame - dump_len leaves the
+  // FCS out - or the frame was cut at the cap), and trimming would eat a real
+  // element. The count arrived cannot show wholeness alone: a complete frame
+  // whose FCS was dropped is 4 bytes short too.
 };
 
 // LinkConfig.flags (a board that does not know a bit ignores it)

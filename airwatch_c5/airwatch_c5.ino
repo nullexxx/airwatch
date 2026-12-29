@@ -127,9 +127,13 @@ static void onFrame(void* buf, wifi_promiscuous_pkt_type_t type) {
   if (sig < 28) return;
   // The driver kept fewer bytes than the frame had (dump_len, once it is known to
   // be filled in): past them the buffer holds an earlier frame. Only what it kept
-  // goes on, and counts as cut.
+  // goes on, and counts as cut. dump_len is the frame WITHOUT its FCS, so short
+  // frames legitimately keep under 28 bytes (a 24-byte Null data, a 26-byte QoS
+  // Null / deauth / disassoc): trust the count whenever it is there, and drop
+  // only what cannot even hold a header.
   const size_t dump = p->rx_ctrl.dump_len;
-  const size_t avail = (dump >= 28 && dump < sig) ? dump : sig;
+  size_t avail = dump ? std::min(dump, sig) : sig;
+  if (avail < 24) return;
   const uint8_t ftype = (f[0] >> 2) & 3, sub = (f[0] >> 4) & 0xF;   // the frame says; the driver's type is unreliable
   hBump(hHeard);
   const uint8_t ch = curCh;
@@ -160,7 +164,13 @@ static void onFrame(void* buf, wifi_promiscuous_pkt_type_t type) {
     }
   } else {
     fwd = std::min(avail, HEADER_BYTES);
-    key = fnv(f + 10, 6, fnv(f + 4, 6, 0x5A5A5A5AUL));   // per sender and receiver
+    // Per sender and receiver, and per destination behind them: on a mesh / WDS
+    // relay link the two radios in the header stay fixed while the frames crossing
+    // it vary, so addr3 - and addr4 in 4-address frames - must be in the key too.
+    // The main board's frameSalt does exactly this, and says why.
+    key = fnv(f + 10, 6, fnv(f + 4, 6, 0x5A5A5A5AUL));
+    key = fnv(f + 16, 6, key);                                          // addr3
+    if (((f[0] >> 6) & 3) == 3 && avail >= 30) key = fnv(f + 24, 6, key);   // WDS: addr4 as well
     windowMs = 500;
   }
   {

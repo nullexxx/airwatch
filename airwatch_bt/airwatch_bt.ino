@@ -204,17 +204,18 @@ static bool setOwnRandomAddress() {
 
 // An extended advert can arrive in pieces: put together here (one at a time).
 static struct { bool on; uint8_t addr[6]; uint8_t addrType, sid, flags; int8_t rssi; size_t len; uint8_t data[256]; } part;
+// part belongs to the NimBLE host task (the report callback below), but a scan
+// restart clears it from the loop task (startActive): without the spinlock a
+// restart can land between a report's checks and its use, mixing one advert's
+// tail into the next. What goes over the link is copied out under the lock and
+// forwarded after it, so the ring-buffer send never runs in a critical section.
+static portMUX_TYPE partMux = portMUX_INITIALIZER_UNLOCKED;
 
-static void partAdd(const uint8_t* data, size_t n) {
+static void partAdd(const uint8_t* data, size_t n) {          // under partMux
   const size_t room = sizeof(part.data) - part.len;     // 256: one more than the link carries, so "too long" shows
   const size_t take = std::min(n, room);
   if (take) memcpy(part.data + part.len, data, take);
   part.len += take;
-}
-
-static void partSend(bool wasCut) {
-  part.on = false;
-  forwardAdvert(part.addr, part.addrType == BLE_ADDR_PUBLIC, part.rssi, part.flags, part.data, part.len, wasCut);
 }
 
 static int onActiveReport(struct ble_gap_event* event, void*) {
@@ -223,11 +224,23 @@ static int onActiveReport(struct ble_gap_event* event, void*) {
   const struct ble_gap_ext_disc_desc& r = event->ext_disc;
   const uint8_t flags = linkAdvFlags(static_cast<uint8_t>(r.props),
                                      r.prim_phy == BLE_HCI_LE_PHY_CODED || r.sec_phy == BLE_HCI_LE_PHY_CODED);
+  bool send = false, fromPart = false, sendCut = false;
+  uint8_t sAddr[6], sType = 0, sFlags = 0;
+  int8_t  sRssi = 0;
+  size_t  sLen = 0;
+  static uint8_t sBuf[sizeof(part.data)];   // only this task forwards, so one is enough
+  const uint8_t* sData = r.data;            // a whole advert in one piece needs no copy
+  portENTER_CRITICAL(&partMux);
   const bool same = part.on && part.sid == r.sid && part.addrType == r.addr.type && part.flags == flags &&
                     memcmp(part.addr, r.addr.val, 6) == 0;
   if (r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_INCOMPLETE) {       // more to come
     if (!same) {
-      if (part.on) partSend(true);                                     // the rest of that one never came
+      if (part.on) {                                      // the rest of that one never came
+        memcpy(sBuf, part.data, part.len);
+        memcpy(sAddr, part.addr, 6);
+        sType = part.addrType; sFlags = part.flags; sRssi = part.rssi; sLen = part.len;
+        fromPart = true; sendCut = true; send = true;
+      }
       part.on = true;
       memcpy(part.addr, r.addr.val, 6);
       part.addrType = r.addr.type;
@@ -237,14 +250,26 @@ static int onActiveReport(struct ble_gap_event* event, void*) {
       part.len = 0;
     }
     partAdd(r.data, r.length_data);
+    portEXIT_CRITICAL(&partMux);
     return 0;
   }
-  const bool cut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
+  sendCut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
   if (same) {
     partAdd(r.data, r.length_data);
-    partSend(cut);
+    memcpy(sBuf, part.data, part.len);
+    memcpy(sAddr, part.addr, 6);
+    sType = part.addrType; sFlags = part.flags; sRssi = part.rssi; sLen = part.len;
+    fromPart = true; send = true;
+    part.on = false;
   } else {
-    forwardAdvert(r.addr.val, r.addr.type == BLE_ADDR_PUBLIC, r.rssi, flags, r.data, r.length_data, cut);
+    memcpy(sAddr, r.addr.val, 6);
+    sType = r.addr.type; sFlags = flags; sRssi = r.rssi; sLen = r.length_data;
+    send = true;
+  }
+  portEXIT_CRITICAL(&partMux);
+  if (send) {
+    if (fromPart) forwardAdvert(sAddr, sType == BLE_ADDR_PUBLIC, sRssi, sFlags, sBuf, sLen, sendCut);
+    else          forwardAdvert(sAddr, sType == BLE_ADDR_PUBLIC, sRssi, sFlags, sData, sLen, sendCut);
   }
   return 0;
 }
@@ -263,7 +288,9 @@ static void applyPhy(NimBLEScan* scan) {
 
 static bool startActive() {
   if (!setOwnRandomAddress()) return false;
-  part.on = false;
+  portENTER_CRITICAL(&partMux);
+  part.on = false;                     // a restart abandons any half-assembled advert
+  portEXIT_CRITICAL(&partMux);
   struct ble_gap_ext_disc_params p{};
   p.itvl    = SCAN_INTERVAL_MS * 8 / 5;                                    // in 0.625 ms units
   p.window  = (bothModes() ? SCAN_WINDOW_BOTH_MS : SCAN_WINDOW_MS) * 8 / 5;

@@ -5075,8 +5075,18 @@ static void recordIeStatistics(uint8_t subtype, size_t avail, const IeParseResul
 // two callers never share state: each has its own event buffer and throttle,
 // and only this board's own frames feed the sniffer watchdog and the home
 // network detection (the 5 GHz board's channels are not ones this one joins).
+// fcsAtEnd: the capture's last 4 bytes are the frame's FCS. The local radio's
+// sig_len always includes it; a frame forwarded by the 5 GHz board only when its
+// bytes arrive whole (see linkHandle) - the helper's driver can keep a complete
+// frame without the FCS, or cut one short, and neither ends in an FCS.
 static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuous_pkt_type_t type,
-                        int8_t rssi, uint8_t channel, bool fromLink) {
+                        int8_t rssi, uint8_t channel, bool fromLink, bool fcsAtEnd = true) {
+  // Proof of life for the sniffer watchdog, counted before any filter: a frame
+  // this board's own radio heard means the sniffer lives, even if the RSSI
+  // floor below drops it (a raised floor must not read as a dead sniffer and
+  // re-arm promiscuous mode). Own radio only, not link-forwarded frames.
+  if (!fromLink) bump(wifiFramesSeen);
+
   // Early RSSI gating: drop fringe/distant frames before parsing headers or copying IEs
   if (ENABLE_CAPTURE_RSSI_FLOOR && rssi < CAPTURE_RSSI_MIN) {
     return;
@@ -5087,12 +5097,10 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
   ObsThrottle* const throttle = fromLink ? &linkWifiObsThrottle : &wifiObsThrottle;
   ObsThrottle& capThrottle    = fromLink ? linkWifiCapThrottle : wifiCapThrottle;
   if (fromLink) bump(linkWifiFrames);
-  else
 #else
   ObsThrottle* const throttle = &wifiObsThrottle;
   ObsThrottle& capThrottle    = wifiCapThrottle;
 #endif
-  bump(wifiFramesSeen);     // proof of life for the sniffer watchdog
 
   HeaderEvent header{};
   if (!fillHeaderEvent(header, payload, sigLen, type, rssi, channel)) {
@@ -5138,8 +5146,12 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
       IeParseResult parsed{};
       parseRawIEsSingle(payload + offset, capLen, parsed);
 
+      // iesWhole: the element copy reaches the frame's end AND the frame's last
+      // bytes are its FCS. A forwarded frame whose bytes stop short of its sigLen
+      // (driver-kept only, or cut) has no FCS at its end: trimming one eats a
+      // real element and logs the security from what is missing.
       observeWifiFrame(header, reinterpret_cast<const uint8_t*>(parsed.ssid), parsed.ssidLen,
-                       payload + offset, capLen, throttle, capLen == avail);
+                       payload + offset, capLen, throttle, capLen == avail && fcsAtEnd);
 
 #if HOME_SYNC
       // Is this my home network's beacon? (exact name, optional router address)
@@ -5194,11 +5206,11 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
         return;
       }
       if (fleetOnly) {
-        // A Fire/EMS/transit name and nothing else: loop() uses it only from a
-        // beacon / probe response (to silence that router), and once a second is plenty.
-        // beacons / probe responses (its router silenced by its own name), and joins (a device
-        // naming the network to a router that may hide it, or have a derived address)
-        // ... and a search for a fire department's network (the laptop is its own)
+        // A Fire/EMS/transit name and nothing else. Wanted from a beacon / probe
+        // response (loop() uses it to silence that router, and once a second is
+        // plenty), from a join (a device naming the network to a router that may
+        // hide it, or have a derived address), and for a search for a fire
+        // department's network (the laptop is its own): fleetNameFrameWanted.
         if (!fleetNameFrameWanted(header.subtype, parsed.ssid)) {
           bump(mgmtFramesFiltered);
           return;
@@ -6178,8 +6190,14 @@ static void linkHandle(LinkPeer& peer, const LinkParser& p) {
       if (peer.role == LINK_ROLE_C5 && n >= sizeof(LinkWifiHdr) + 24 && !linkUpdating) {
         LinkWifiHdr h;
         memcpy(&h, d, sizeof(h));
-        wifiCapture(d + sizeof(h), static_cast<uint16_t>(n - sizeof(h)),
-                    h.pktType == 2 ? WIFI_PKT_DATA : WIFI_PKT_MGMT, h.rssi, h.channel, true);
+        const size_t got = n - sizeof(h);
+        // The bytes end with the frame's FCS only when the whole frame arrived:
+        // sigLen is the frame's true length (with FCS), so anything shorter had
+        // its FCS dropped by the helper's driver or was cut on the way. An older
+        // board that left sigLen 0 is assumed to send whole frames, as before.
+        const bool fcsAtEnd = h.sigLen == 0 || got == h.sigLen;
+        wifiCapture(d + sizeof(h), static_cast<uint16_t>(got),
+                    h.pktType == 2 ? WIFI_PKT_DATA : WIFI_PKT_MGMT, h.rssi, h.channel, true, fcsAtEnd);
       }
       break;
     case LINK_UPD_REPLY:
@@ -11054,7 +11072,8 @@ void loop() {
 
 #if ENABLE_MARK_LOG
   markButtonTick(now);
-  sampleTick(now);
+  sampleTick(millis());          // fresh: the mark above runs serviceCore() between its flash
+                                 // writes, folding in observations newer than `now`
   seenTick(millis());            // fresh: a mark or sample above can take a while
 #endif
   wifiRestartTick();             // after them: a finished press is saved before a restart

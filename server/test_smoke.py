@@ -2146,6 +2146,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert (_c["here_hits"], _c["here_of"]) == (1, 2), _c
     _bt = _st.backtest("Network name", "ReturnNet")["places"]
     assert (_bt["here"], _bt["here_of"]) == (1, 2), _bt
+    # ... and the same with more devices than are remembered at a time, as in any real
+    # log: every one is then worked out again for the passes (that crashed, Dec 29, 2026).
+    import store as _stm
+    _keep, _stm.MEMO_MAX = _stm.MEMO_MAX, 1
+    try:
+        assert _st.backtest("Network name", "ReturnNet")["places"] == _bt
+    finally:
+        _stm.MEMO_MAX = _keep
     del os.environ["AIRWATCH_DB"]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     # Something in the car (earbuds, a watch) is one stay of many minutes, with its best

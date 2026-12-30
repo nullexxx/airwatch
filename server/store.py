@@ -281,6 +281,7 @@ QUIET_PLACEHOLDER = "Cradlepoint E-series"
 SINCE_START_S = 120
 SINCE_START_MIN_S = 300
 SEEN_WINDOW_S = 30        # the finder's baseline unit from the full record: as long as a press covers
+MEMO_MAX = 20000          # rows whose details the finder and backtester remember at a time
 SEEN_PRESS_GAP_S = 300    # windows this close to a police / not-sure press are not "elsewhere"
 # A stretch of the full record is a pass only with this many different devices in it:
 # one or two can be a blip, several say the board was listening as the car passed.
@@ -3456,7 +3457,7 @@ class Store:
                    r["frames"], r["probes"], r["joined"], r["net"], r["ch"], r["apch"], r["hidden"])
             keys = memo.get(sig)
             if keys is None:                 # probes / joined stay "|"-joined, as in lines
-                if len(memo) >= 20000:       # mostly addresses never heard again: don't keep them all
+                if len(memo) >= MEMO_MAX:       # mostly addresses never heard again: don't keep them all
                     memo.clear()
                 keys = memo[sig] = [k for k in self._feature_keys(r, True) if k in wanted]
             for k in keys:
@@ -3710,7 +3711,7 @@ class Store:
             place_of = self._police_places(snaps, police)
             near = self._passes_without_police(snaps, police, during | unsure)
             # The drives with a full record: their passes come from the record itself
-            passes, pass_near, replaced, same = self._record_passes(c, snaps, police)
+            passes, pass_near, replaced, pressed_on = self._record_passes(c, snaps, police)
             near = {mid: ids - replaced for mid, ids in near.items()}
             local = set().union(*near.values()) if near else set()
             at = {}      # police mark -> the addresses heard there
@@ -3778,7 +3779,7 @@ class Store:
                 sig = (r["kind"], r["mac"], r["ssid"], r["name"], r["cid"], r["adv"], r["wps"], r["vie"], r["fp"],
                        r["frames"], r["probes"], r["joined"], r["net"], r["ch"], r["apch"], r["hidden"])
                 if sig not in memo:
-                    if len(memo) >= 20000:
+                    if len(memo) >= MEMO_MAX:
                         memo.clear()
                     memo[sig] = [k for k in self._feature_keys(r, True) if k in feats]
                 return memo[sig]
@@ -3828,7 +3829,7 @@ class Store:
             # The record's passes, with a "nothing there" press made on one counted as that pass
             k = (typ, val)
             by_p = set().union(*(pass_near[i] for i in e["police"])) - pass_void.get(k, set())
-            key = lambda i: same.get(i, enc[i])
+            key = lambda i: pressed_on.get(i, enc[i])
             here_hits = len({key(i) for i in by & e["local"]} | (by_p & pass_hits.get(k, set())))
             here_of = len({key(i) for i in by} | by_p)
             n_pl = len({place_of[i] for i in police if snaps[i]["drive"] in net_drives}) if typ == "Router settings" else n_places
@@ -3920,7 +3921,7 @@ class Store:
                                        "frames", "probes", "joined", "net", "ch", "apch", "hidden"))
             got = memo.get(sig)
             if got is None:
-                if len(memo) >= 20000:
+                if len(memo) >= MEMO_MAX:
                     memo.clear()
                 got = memo[sig] = any(t == kind and same(x) for t, x in self._feature_keys(r, joins))
             return got
@@ -3952,7 +3953,7 @@ class Store:
             skip = {i for i, m in snaps.items() if m["saw_effective"] == "UNSURE"}
             place_of = self._police_places(snaps, police)
             near = self._passes_without_police(snaps, police, skip)
-            passes, pass_near, replaced, same = self._record_passes(c, snaps, police)
+            passes, pass_near, replaced, pressed_on = self._record_passes(c, snaps, police)
             near = {mid: ids - replaced for mid, ids in near.items()}
             at = {i: ms for i, ms in heard.items() if i in police}
             resident = self._part_of_place(c, snaps, police, near, at)
@@ -3965,7 +3966,7 @@ class Store:
         here = {i for i in by if i in best and (snaps[i]["saw_effective"] == "NOTHING" or any(
             (snaps[i]["drive"], m) not in own_devs for m in heard[i]))}
         by_p = (set().union(*(pass_near[i] for i in at)) if at else set()) - pass_void.get(1, set())
-        key = lambda i: same.get(i, enc[i])
+        key = lambda i: pressed_on.get(i, enc[i])
         places = {"of": len(set(place_of.values())), "matched": len({place_of[i] for i in at}),
                   "own": self._own_places({(i, m) for i, ms in at.items() for m in ms} - resident, place_of, snaps),
                   # (a pass that heard it only on such a device is not counted as a pass at all)

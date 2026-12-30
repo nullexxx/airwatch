@@ -1019,6 +1019,7 @@ PC: the network-name ones (`ssidTargets`, the fleet rules) in
 |---|---|
 | `prefixTargets` | MAC address prefixes (vendor OUIs) |
 | `ssidTargets` | network names |
+| `searchTargets` | names only a device SEARCHING for them (a probe request) matches: a beacon or probe response naming one is no evidence, because fixed routers broadcast them |
 | `wpsTargets` | WPS device name, manufacturer and model |
 | `bleCompanyTargets`, `bleServiceTargets`, `bleNameTargets` | Bluetooth |
 | `ignoredSsidTargets` | Fire, EMS, transit and school fleets (silenced), and named local ambulance, commercial-fleet and business-router networks, each with its label. A police name in the same network name wins: HIGH ones (POLICE, PATROL, `PD-` ...) and the agency names in `fleetProofSsidPatterns` (Sheriff, State Police), so "Sheriff School Unit" alerts. Makers' names (Cradlepoint, FirstNet) are still cancelled by a fleet word |

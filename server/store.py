@@ -258,6 +258,11 @@ CABLE_MODEM_VENDORS = ("commscope", "arris", "gemtek")
 SITE_LABELS = ("VA State Police", "State Police", "VA State Hotspot", "VA State network",
                "Police Network", "Govt network", "Sheriff Dept", "LE site")
 
+# Knox Company's OUI: the vehicle key / narcotics vaults fire, EMS and police
+# carry. One searching for "govt" is labelled "Knox key vault" (new builds do
+# it on the board; old "Govt laptop" alerts get it here, for display).
+KNOX_OUI = "40:ED:98"
+
 
 # Until Dec 2026 the board labelled every device it had quieted "Cradlepoint
 # E-series" (a leftover from when only those factory names were quiet), so a
@@ -817,8 +822,12 @@ LABELS = {
     "Panasonic": ("Panasonic device (laptop, TV, camera or other)", "unknown", True),
     "Mobile Terminal": ("Mobile data terminal", "vehicle", False),
     "Govt laptop": ('Laptop searching for "govt"', "either", True),
+    # a Knox vault searching for "govt" (40:ED:98); fire and EMS carry them too
+    "Knox key vault": ("Knox key vault (fire, EMS or police vehicle)", "vehicle", True),
     # no longer alerts; the name stays for alerts already logged (Dec 26 to 28, 2026)
     "Axon-searched net?": ("Network that Axon devices searched for", "either", True),
+    # a device searching for the network Axon cameras use (searchTargets on the board)
+    "Axon-net searcher?": ("Device searching for a network Axon cameras search for", "either", True),
     "Zebra Device": ("Zebra handheld / printer", "either", True),
     "Havis Dock": ("Vehicle laptop dock", "vehicle", False), "Gamber-Johnson": ("Vehicle laptop mount", "vehicle", False),
     # routers and uplinks: vehicles AND buildings use them
@@ -1977,6 +1986,8 @@ class Store:
             label = r["label"]
             if label == "Govt laptop" and ev == "Wi-Fi network name":
                 label = "Govt network"         # older builds: an access point named "govt"
+            elif label == "Govt laptop" and (r["mac"] or "").upper().startswith(KNOX_OUI):
+                label = "Knox key vault"       # older builds: a Knox vault searching for "govt"
             eq, _, uncertain = label_info(label)
             r["summary"] = {"equipment": eq, "uncertain": uncertain, "evidence": ev,
                             "strength": strength(r["tier"], ev, label), "_label": label}

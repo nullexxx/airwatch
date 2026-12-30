@@ -13,7 +13,7 @@ where police sit, or that drove along with us, no longer counts.
 | Mobilogix Bluetooth `09E5` | Bluetooth company, exact | 3 of 20 police places; passing the same places without police: 0 of 22 | Vehicle tracker maker. Often faint, so unproven. |
 | Wi-Fi fingerprint `0D19C026` | Wi-Fi fingerprint, exact | 3 of 20 places, without police 0 of 37 | Several devices share it; what they are is unknown. |
 | HP Bluetooth service data `FDF7:01DA` | Bluetooth service data, exact | 3 of 20 places, **but without police there 5 of 17** | Weaker than first written here: heard at those places anyway. The plain `FDF7` service is everywhere. |
-| Knox Company `40:ED:98` | Address, prefix | police 1 of 25 sightings, samples 1 of 268 | Vehicle key vaults. Fire and EMS carry them too. |
+| Knox Company `40:ED:98` | Address, prefix | police 1 of 25 sightings, samples 1 of 268 | Vehicle key vaults. Fire and EMS carry them too. Labelled now, not promoted: one searching for "govt" gets the GOVT rule's MAYBE as "Knox key vault" (Dec 29, 2026); the address alone still does not alert. |
 
 Promote one (as MAYBE first) when it has 3+ separate police places on 3+ drives,
 is rarely heard at those places without police, few or no "nothing there"

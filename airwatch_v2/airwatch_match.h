@@ -135,9 +135,8 @@ const SSIDTarget ssidTargets[] = {
   // confirmed (two of them beside a "govt" building). Whole word, MAYBE.
   // An access point broadcasting it is labelled "Govt network" (buildings).
   {"GOVT",        "Govt laptop",       CAT_LOW_CONF,  MATCH_WORD},
-  // Not "brUqab5Yethe", though Axon devices search for it: it is one of
-  // the networks on what look like county government routers, at three fixed
-  // places, and was heard on 19 drives (Dec 2026). An Axon alerts by its address.
+  // Not "brUqab5Yethe" (searchTargets, below): county routers broadcast it, so
+  // only a device searching for it alerts. An Axon alerts by its address.
   // A Motorola Solutions radio probing for it, and an access point naming it,
   // at a Virginia State Police office (drives 91, 168).
   {"M-RADIOCONFIG", "Motorola RadioCfg", CAT_LOW_CONF,  MATCH_PREFIX},
@@ -206,6 +205,38 @@ static inline const SSIDTarget* matchSSID(const char* ssid, size_t* matchedIndex
     }
   }
   return best;
+}
+
+// Names only a device SEARCHING for them (a probe request) matches on. Not in
+// ssidTargets, which also matches broadcasters: "brUqab5Yethe" is on what look
+// like county routers at three fixed places (19 drives, Dec 2026), so a beacon
+// or probe response naming it is no evidence. But two Axon devices and one
+// unidentified device (at a police sighting) searched for it (Dec 2026). An
+// Axon's own address alerts by itself. Exact name, compared case-insensitively
+// (callers pass the upper-cased name, as everywhere else).
+struct SearchTarget { const char* pattern; const char* label; };
+const SearchTarget searchTargets[] = {
+  {"BRUQAB5YETHE", "Axon-net searcher?"},
+};
+constexpr size_t NUM_SEARCH_TARGETS = sizeof(searchTargets) / sizeof(searchTargets[0]);
+
+// Which searchTargets name this (upper-cased) SSID is, or nullptr.
+static inline const SearchTarget* matchSearchTarget(const char* ssid) {
+  if (!ssid || !*ssid) return nullptr;
+  for (size_t i = 0; i < NUM_SEARCH_TARGETS; ++i) {
+    const char* p = searchTargets[i].pattern;
+    size_t n = 0;
+    while (p[n] && toupper(static_cast<unsigned char>(ssid[n])) == p[n]) ++n;
+    if (!p[n] && !ssid[n]) return &searchTargets[i];
+  }
+  return nullptr;
+}
+
+// ... and the subtype gate both callers use: only a probe request (0x04) counts.
+// A beacon (0x08), probe response (0x05) or join (0x00, 0x02) naming one is a
+// fixed router or a staff laptop joining it: no evidence.
+static inline const SearchTarget* searchTargetFor(uint8_t subtype, const char* ssid) {
+  return subtype == 0x04 ? matchSearchTarget(ssid) : nullptr;
 }
 
 // What a silenced router is labelled (the journal and the review page say it).
@@ -323,6 +354,14 @@ static inline bool isFireSearchName(const char* ssid) {
   for (const char* p : fireSearchPrefixes)
     if (strncmp(ssid, p, strlen(p)) == 0) return true;
   return false;
+}
+
+// Knox Company (40:ED:98) makes the vehicle key / narcotics vaults fire, EMS
+// and police carry. One searching for "govt" is the vault itself: the board
+// shows "Knox key vault" for that GOVT match's label. Address only, for the
+// label - never a signature by itself (docs/candidates.md).
+static inline bool isKnoxAddress(const uint8_t mac[6]) {
+  return mac && mac[0] == 0x40 && mac[1] == 0xED && mac[2] == 0x98;
 }
 
 // Zebra scanners are police ticket printers' and shop staff's alike. One that

@@ -92,6 +92,36 @@ int main() {
     check(!fireAsks(w, 2, a) && fireAsks(w, 2, b) && fireAsks(w, 2, c), true, "the oldest goes across the wrap too");
   }
 
+  // --- a Knox vault searching for "govt", and the network only searchers match ---
+  {
+    const uint8_t KNOX[6]  = {0x40, 0xED, 0x98, 0x12, 0x34, 0x56};
+    const uint8_t NEAR[6]  = {0x40, 0xED, 0x99, 0x12, 0x34, 0x56};   // the next OUI
+    const uint8_t LOCAL[6] = {0x42, 0xED, 0x98, 0x12, 0x34, 0x56};   // locally administered (bit 1 set)
+    const uint8_t ZERO[6]  = {};
+    check(isKnoxAddress(KNOX), true, "Knox Company's own block");
+    check(isKnoxAddress(NEAR), false, "the next OUI is not");
+    check(isKnoxAddress(LOCAL), false, "a locally administered address is not");
+    check(isKnoxAddress(ZERO), false, "an all-zero address is not");
+    check(isKnoxAddress(nullptr), false, "nor none");
+
+    check(matchSearchTarget("BRUQAB5YETHE") != nullptr, true, "the name Axon devices search for");
+    check(matchSearchTarget("brUqab5Yethe") != nullptr, true, "... in any case");
+    check(matchSearchTarget("BRUQAB5YETHE-GUEST") == nullptr, true, "... not a longer name");
+    check(matchSearchTarget("XBRUQAB5YETHE") == nullptr, true, "... nor one it is inside of");
+    check(matchSearchTarget("") == nullptr, true, "... nor an empty one");
+    check(matchSearchTarget(nullptr) == nullptr, true, "... nor no text");
+    check(matchSearchTarget("BRUQAB5YETH") == nullptr, true, "... nor a shorter one");
+    check(matchSSID("BRUQAB5YETHE") == nullptr, true, "matchSSID still says nothing: broadcasters are out");
+    bool ign = false;
+    check(classifySsid("BRUQAB5YETHE", ign) == nullptr, true, "... and so does classifySsid");
+    check(ign, false, "... and it is no fleet's name");
+    check(ignoredSsidRule("BRUQAB5YETHE"), -1, "nor on the ignore list");
+    // only a probe request counts: the gate both the capture filter and loop() use
+    check(searchTargetFor(0x04, "BRUQAB5YETHE") != nullptr, true, "a probe request naming it");
+    for (uint8_t st : {0x00, 0x02, 0x05, 0x08})
+      check(searchTargetFor(st, "BRUQAB5YETHE") == nullptr, true, "a join, probe response or beacon naming it is not");
+  }
+
   // --- a device back in the same encounter ---
   constexpr uint32_t PRESENCE = 8000;                  // PRESENCE_TIMEOUT_MS
   constexpr uint32_t ENCOUNTER = 30000;                // ENCOUNTER_GAP_MS

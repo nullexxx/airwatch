@@ -1893,6 +1893,13 @@ static bool validateSignatureDatabases() {
     }
   }
 
+  for (size_t i = 0; i < NUM_SEARCH_TARGETS; ++i) {
+    const SearchTarget& t = searchTargets[i];
+    if (!t.pattern || !*t.pattern || !t.label || !*t.label) {
+      valid = false;
+    }
+  }
+
   for (size_t i = 0; i < NUM_IGNORED_SSID_TARGETS; ++i) {
     const IgnoredSSIDTarget& t = ignoredSsidTargets[i];
     if (!t.pattern || !*t.pattern) {
@@ -2125,6 +2132,10 @@ const GearRole gearRoles[] = {
 };
 static uint8_t gearRole(const char* label) {
   if (!label) return 0;
+  // Searching for a network Axon cameras use is no Axon camera: no role, like
+  // the unproven gear above (a camera role would revive the MAYBE heartbeat in
+  // a cruiser cluster).
+  if (strcmp(label, "Axon-net searcher?") == 0) return 0;
   for (const GearRole& g : gearRoles)
     if (strstr(label, g.text)) return g.role;
   return 0;
@@ -5185,6 +5196,11 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
         normalizeStringUpper(parsed.ssid);
         ssidHit = (classifySsid(parsed.ssid, ignoredSsid) != nullptr);
       }
+      // A probe request naming a search-only network (searchTargets) is evidence
+      // too, or the filter below would drop it before loop() sees it. Only the
+      // search: a beacon or probe response naming one is a county router.
+      const bool searchHit = parsed.ssidLen > 0 && !ssidHit &&
+                             searchTargetFor(header.subtype, parsed.ssid) != nullptr;
 
       bump(mgmtFramesSeen);
       recordIeStatistics(header.subtype, avail, parsed);
@@ -5194,10 +5210,10 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
       // from an address we do not track: multi-SSID routers send them from a
       // derived BSSID (02:30:44:... next to the Cradlepoint 00:30:44:...), and
       // silencing that one silences its sibling radios too.
-      const bool fleetOnly = ignoredSsid && !prefixHit && !ssidHit && !watched &&
+      const bool fleetOnly = ignoredSsid && !prefixHit && !ssidHit && !searchHit && !watched &&
                              !parsed.remoteId && parsed.wpsMatch == nullptr;
-      if (!prefixHit && !ssidHit && !ignoredSsid && !watched && !joinToTracked && !parsed.remoteId &&
-          parsed.wpsMatch == nullptr) {
+      if (!prefixHit && !ssidHit && !ignoredSsid && !searchHit && !watched && !joinToTracked &&
+          !parsed.remoteId && parsed.wpsMatch == nullptr) {
         bump(mgmtFramesFiltered);
         return;
       }
@@ -5217,7 +5233,8 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
           bump(capCoalesced);
           return;
         }
-      } else if (watched && !prefixHit && !ssidHit && !ignoredSsid && !parsed.remoteId && parsed.wpsMatch == nullptr) {
+      } else if (watched && !prefixHit && !ssidHit && !searchHit && !ignoredSsid && !parsed.remoteId &&
+                 parsed.wpsMatch == nullptr) {
         // On the watch list only: no name evidence in it, so the same coalescing as header frames.
         // (not a join request to a tracked router: watchedOnlyCoalesces, airwatch_sigs.h)
         if (watchedOnlyCoalesces(joinToTracked) &&
@@ -5356,7 +5373,8 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
                                     bool isWildcardProbe,
                                     const char* ssidText,
                                     uint32_t now, bool isRemoteId = false,
-                                    const char* wpsText = nullptr) {
+                                    const char* wpsText = nullptr,
+                                    const SearchTarget* searchMatch = nullptr) {
   size_t matchedPrefixIdx2 = 0;
   const MacPrefixTarget* prefixMatch2 = matchEligiblePrefixMac(event.addr2, &matchedPrefixIdx2);
   if (!prefixMatch2 && event.frameType == WIFI_PKT_MGMT && (event.subtype == 0x08 || event.subtype == 0x05))
@@ -5484,7 +5502,7 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
     if (rides == FLEET_FRAME_SENDER) {
       // The fleet router's own beacon or scan answer: it stays silenced, and
       // nothing it is addressed to is.
-      if (prefixMatch2 || ssidMatch || wpsMatch)
+      if (prefixMatch2 || ssidMatch || searchMatch || wpsMatch)
         suppressDevice(event.addr2, riderLabel, event,
                        (event.frameType == WIFI_PKT_MGMT && (event.subtype == 0x08 || event.subtype == 0x05))
                            ? ssidText : nullptr,
@@ -5501,7 +5519,7 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
       // at another.
       const FleetTie tie2 = fleetRideTie(deviceCache, DEVICE_CACHE_SIZE, event.addr2, riderTie, namesItself, now,
                                          ENCOUNTER_GAP_MS, static_cast<uint8_t>(TIER_HIGH));
-      if ((prefixMatch2 || ssidMatch || wpsMatch) && tie2 != FLEET_TIE_NONE)
+      if ((prefixMatch2 || ssidMatch || searchMatch || wpsMatch) && tie2 != FLEET_TIE_NONE)
         suppressDevice(event.addr2, riderLabel, event, ownName ? ssidText : nullptr,
                        prefixMatch2 ? REASON_PREFIX_LOW : 0, now, tie2);
       const auto rideAlong = [&](const uint8_t* mac) {
@@ -5542,7 +5560,7 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
   // With no signature in this frame, a known police unit still counts (POLICE,
   // below), and a device alerting now still gets this sighting for its
   // presence and signal strength - nothing more (presenceOnly).
-  const bool anyMatch2   = prefixMatch2 || ssidMatch || wpsMatch || isRemoteId;
+  const bool anyMatch2   = prefixMatch2 || ssidMatch || searchMatch || wpsMatch || isRemoteId;
   const bool groupAddr2  = isGroupMac(event.addr2);
   const bool knownUnit2  = !groupAddr2 && (anyMatch2 ? isKnownUnit(event.addr2) : isKnownUnitStrict(event.addr2));
   const bool presenceOnly = !anyMatch2 && !knownUnit2 && !groupAddr2 && isLiveAlerting(event.addr2, now);
@@ -5599,9 +5617,12 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
       considerLabel(s, DRONE_LABEL, LABEL_RANK_ECHO);
     }
     if (ssidMatch) {
-      // An access point broadcasting "govt" is a building's network, not a laptop.
-      const char* ssidLabel = (s.ssidSeen && strcmp(ssidMatch->pattern, "GOVT") == 0)
-                                  ? "Govt network" : ssidMatch->label;
+      // An access point broadcasting "govt" is a building's network, not a laptop;
+      // a Knox Company vault (40:ED:98) searching for it is the vault itself.
+      const char* ssidLabel = ssidMatch->label;
+      if (strcmp(ssidMatch->pattern, "GOVT") == 0)
+        ssidLabel = s.ssidSeen ? "Govt network"
+                  : isKnoxAddress(event.addr2) ? "Knox key vault" : ssidMatch->label;
       if (ssidHigh && !atSite) {
         high = true;
         s.reasons |= REASON_SSID_HIGH;
@@ -5615,6 +5636,14 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
           (event.subtype == 0x04 || event.subtype == 0x00 || event.subtype == 0x02)) {
         s.reasons |= REASON_DIRECTED_PROBE;   // a client asking for (or joining) a target network
       }
+    }
+    if (searchMatch) {
+      // Only a probe request reaches here with a searchTargets name (the caller
+      // checks): the device is searching for a network Axon cameras use. Same
+      // evidence as any low name match; an Axon's own address still outranks it.
+      low = true;
+      s.reasons |= REASON_SSID_LOW | REASON_DIRECTED_PROBE;
+      considerLabel(s, searchMatch->label, LABEL_RANK_LOW_NAME);
     }
     if (wpsMatch) {
       if (wpsMatch->category == CAT_HIGH_CONF) {
@@ -5711,6 +5740,10 @@ static void evaluateMgmtIeEvent(const MgmtIeEvent& event, uint32_t now) {
 
   const bool isWildcardProbe = (header.subtype == 0x04 && parsed.wildcardSsid);
   const bool isQuietSsid = (parsed.ssidLen > 0) && !isIgnoredSsid && matchQuietSSID(parsed.ssid);
+  // A name only searchers match (searchTargets), and only a probe request:
+  // beacons and probe responses naming one are county routers, not evidence.
+  const SearchTarget* searchMatch = (!ssidMatch && parsed.ssidLen > 0)
+      ? searchTargetFor(header.subtype, parsed.ssid) : nullptr;
 
   evaluateAddressEvidence(header,
                           ssidMatch, matchedSsidIdx,
@@ -5719,7 +5752,7 @@ static void evaluateMgmtIeEvent(const MgmtIeEvent& event, uint32_t now) {
                           isWildcardProbe,
                           ssidText,
                           now, parsed.remoteId && header.subtype == 0x08,
-                          parsed.wpsText);
+                          parsed.wpsText, searchMatch);
 }
 
 // ============================================================

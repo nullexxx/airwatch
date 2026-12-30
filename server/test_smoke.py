@@ -42,8 +42,11 @@ if os.path.exists(_ino):
     import re as _re
     _src = open(_ino, encoding="utf-8").read() + "".join(
         open(os.path.join(os.path.dirname(_ino), h), encoding="utf-8").read() for h in ("airwatch_match.h", "airwatch_sigs.h"))
+    # "Govt network", "Knox key vault" and "Axon-net searcher?" are written from plain
+    # literals and the searchTargets table, which the regexes here do not see
     _fw = (set(_re.findall(r'"([^"]+)",\s*CAT_[A-Z_]+', _src)) | set(_re.findall(r'_LABEL(?:\[\])?\s*=\s*"([^"]+)"', _src))
-           | set(_re.findall(r'suppressDevice\([^,]+,\s*"([^"]+)"', _src)) | {"Govt network"})
+           | set(_re.findall(r'suppressDevice\([^,]+,\s*"([^"]+)"', _src))
+           | {"Govt network", "Knox key vault", "Axon-net searcher?"})
     assert len(_fw) > 90 and not (_fw - set(LABELS)), sorted(_fw - set(LABELS))
 assert equipment("Axon Body Cam") == "Body camera" and equipment("Axon") == "Axon device (camera, TASER or dock)"
 assert equipment("VA State Police") == "Agency network" and equipment("Cradlepoint GW") == "Cellular router"
@@ -1151,6 +1154,29 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         _p.wait(timeout=10)
         _srv.shutdown()
     del os.environ["AIRWATCH_DB"]
+# Old "Govt laptop" alerts are renamed for display (store.py _summarise): an access
+# point that BROADCAST "govt" is a building's network; a Knox vault (40:ED:98)
+# searching for it is the vault. New builds label all three on the board itself.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "knox.db")
+    day = os.path.join(d, "2026-12-20")
+    os.makedirs(day)
+    _ga = lambda drive, up, mac, why: (
+        f'A drive={drive} up={up} time=2026-12-20T12:{up % 60:02d}:00Z tier=LOW src=WIFI mac={mac} best=-70 ch=6 '
+        f'dur=5 seen=3 label="Govt laptop" at=40.10000,-75.10000 mph=0 why={why}')
+    with open(os.path.join(day, "1_drive120_alerts.log"), "w") as f:
+        f.write("\n".join([
+            _ga(120, 100, "40:ED:98:00:00:01", "[SSID_LO|PROBE|]"),      # a Knox vault searching for "govt"
+            _ga(120, 101, "04:E8:B9:00:00:02", "[SSID_LO|PROBE|]"),      # ... and a laptop that is not
+            _ga(120, 102, "04:E8:B9:00:00:03", "[SSID_LO|]"),            # an access point broadcasting it
+        ]) + "\n")
+    s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    s.ingest_all()
+    J = {a["mac"]: a["summary"]["equipment"] for a in s.journal()["alerts"]}
+    assert J["40:ED:98:00:00:01"] == "Knox key vault (fire, EMS or police vehicle)", J
+    assert J["04:E8:B9:00:00:02"] == 'Laptop searching for "govt"', J
+    assert J["04:E8:B9:00:00:03"] == "Agency network", J
+    del os.environ["AIRWATCH_DB"]
 print("smoke test ok")
 
 # The board link's shared files: an Arduino sketch only sees its own folder, so
@@ -1476,6 +1502,11 @@ assert [(p, l, _cat[c], _mode[m]) for p, l, c, m in re.findall(
     [tuple(t) for t in _fl.SSID_TARGETS], "server/fleet.py SSID_TARGETS differs from airwatch_match.h"
 assert [(p, _mode[m]) for p, m in re.findall(r'\{"([^"]*)",\s*(MATCH_\w+)\}', _tab("const AgencyWord agencyWords[]"))] == \
     [tuple(t) for t in _fl.AGENCY_WORDS], "server/fleet.py AGENCY_WORDS differs from airwatch_match.h"
+assert re.findall(r'\{"([^"]*)",\s*"([^"]*)"\}', _tab("const SearchTarget searchTargets[]")) == \
+    [tuple(t) for t in _fl.SEARCH_TARGETS], "server/fleet.py SEARCH_TARGETS differs from airwatch_match.h"
+# searchTargets are not ssidTargets: the name itself is no signature for a broadcaster
+assert _fl.decide("brUqab5Yethe") == ("none", None) and _fl.name_signature("BRUQAB5YETHE") is None
+assert "Axon-net searcher?" in LABELS and "Knox key vault" in LABELS
 _flab = dict(re.findall(r'constexpr char (FLEET_\w+)\[\]\s*=\s*"([^"]*)"', _h))
 assert [(p, _mode[m], _flab[l]) for p, m, l in re.findall(r'\{"([^"]*)",\s*(MATCH_\w+),\s*(FLEET_\w+)\}',
                                                _tab("const IgnoredSSIDTarget ignoredSsidTargets[]"))] == \

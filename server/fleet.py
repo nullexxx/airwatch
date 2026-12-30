@@ -63,6 +63,10 @@ SSID_TARGETS = [
     ('ARBITRATOR', 'Arbitrator Video', 'maybe', 'substring'),
     ('BODYWORN', 'BodyWorn Cam', 'maybe', 'substring'),
 ]
+# searchTargets: (pattern, label), exact, upper case. Only a device SEARCHING for
+# the name (a probe request) matches, never a broadcaster - county routers broadcast
+# one of these - so decide() deliberately does not use them.
+SEARCH_TARGETS = [('BRUQAB5YETHE', 'Axon-net searcher?')]
 # agencyWords: with one of these a maker's name ('prefix_agency') is police
 AGENCY_WORDS = [('SHERIFF', 'substring'), ('STATE_POL', 'substring'), ('VSP', 'word'), ('VASP', 'word'),
                 ('PD', 'token_end')]

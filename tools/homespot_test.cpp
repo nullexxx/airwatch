@@ -97,6 +97,43 @@ int main() {
     check(inside == 2, true, "... and at once after two (it was seven)");
   }
 
+  // joining inside the home area
+  {
+    auto joins = [](bool heard, int rssi, float mph, uint32_t stopped, uint32_t inside) {
+      return homeInsideGo(heard, rssi, mph, stopped, inside) == HOME_GO_JOIN;
+    };
+    check(joins(true, -82, 12, 0, 0), false, "drive 332: 12 mph at -82");
+    check(joins(true, -83, 15, 0, 0), false, "drive 339: 15 mph at -83");
+    check(joins(true, -59, 9, 0, 1000), true, "Accord 58: 9 mph at -59 worked, and still joins at once");
+    check(joins(true, -59, 12, 0, 0), false, "a good signal, still driving");
+    check(joins(true, -82, 6, 0, 5000), false, "rolling in, faint: waits");
+    check(joins(true, -76, 0, 1000, 5000), false, "just stopped, middling: a moment more");
+    check(joins(true, -76, 0, 2000, 5000), true, "stopped 2 s, middling: joins");
+    check(joins(true, -84, 0, 7999, 9000), false, "stopped, faint: up to 8 s");
+    check(joins(true, -84, 0, 8000, 9000), true, "... then joins anyway");
+    check(joins(false, -50, 0, 3000, 5000), false, "not heard: an old reading does not count");
+    check(joins(false, -127, 0, 8000, 9000), true, "not heard, parked: tries as it always did");
+    check(joins(true, -84, 4, 0, 30000), true, "the GPS never says stopped: after 30 s");
+  }
+  // the wait after a failed try
+  {
+    const uint32_t want[] = {5, 10, 20, 40, 80, 160, 300, 300};
+    for (uint32_t n = 1; n <= 8; ++n) check(homeRetryWaitMs(n, false) == want[n - 1] * 1000, true, "wait after a failed join");
+    const uint32_t crash[] = {20, 40, 80, 160, 300, 300};
+    for (uint32_t n = 1; n <= 6; ++n) check(homeRetryWaitMs(n, true) == crash[n - 1] * 1000, true, "wait after a crash: as before");
+    check(homeRetryWaitMs(0, false) == 5000 && homeRetryWaitMs(4000000000u, false) == 300000, true, "odd counts");
+  }
+  // which access point
+  {
+    check(homeJoinStep(0) == 0 && homeJoinStep(1) == 0, true, "the first two tries: the one heard");
+    for (uint32_t t = 1; t < 40; t += 2) check(homeJoinStep(t) == 0, true, "every other try: the one heard");
+    for (uint32_t n = 1; n <= 8; ++n) {          // HOME_BSSID_MAX: each listed one gets a turn
+      uint32_t got = 0;
+      for (uint32_t t = 0; t < 2 * n; ++t) got |= 1u << (homeJoinStep(t) % n);
+      check(got == (1u << n) - 1, true, "every listed access point gets its turn");
+    }
+  }
+
   if (wrong) { std::printf("%d wrong\n", wrong); return 1; }
   std::puts("home spot: every case right");
   return 0;

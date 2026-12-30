@@ -140,7 +140,7 @@
  *   time it is parked 8 s next to your Wi-Fi, joined or not, with the GPS
  *   position holding still; or HOME_LAT / HOME_LON in secrets.h)
  *   and has a GPS fix, position decides instead: it joins only within 75 m
- *   of home, a weak or dropped link there is never "leaving", and it goes
+ *   of home, once the signal is good or the car has stopped, a weak or dropped link there is never "leaving", and it goes
  *   back to listening beyond 150 m - re-armed for the next arrival at once,
  *   no waiting. Exit / idle hold it out until you leave the home area.
  *   The rest of this paragraph is for when there is no GPS fix.
@@ -148,7 +148,7 @@
  *   it keeps reconnecting, then backs off and retries. It starts joining
  *   only at -78 dBm or better, once stopped, or after 30 s (not from the
  *   street). A join that failed is retried while
- *   parked: 20 s, 40 s, 80 s ... up to every 5 min. A power cycle re-arms it.
+ *   parked: 5 s, 10 s, 20 s ... up to every 5 min. A power cycle re-arms it.
  *   It joins the strongest home access point it just heard directly (no
  *   all-channel scan); if that has not worked in 6 s it scans every channel.
  *   A MAYBE alert never holds it back; a POLICE one does only while moving
@@ -697,15 +697,17 @@ constexpr uint8_t  LOG_WARN_PERCENT           = 80;     // screen and console sa
 // --- Home Wi-Fi maintenance mode (see header) ---
 constexpr uint32_t HOME_SETTLE_MS             = 3000;    // home heard this long before joining
 // ... except right after power-on: the car can't have driven past the end of
-// the street yet, so home heard at HOME_JOIN_RSSI or better is joined at once.
+// the street yet, so home heard at HOME_ROLL_RSSI or better is joined at once.
+// (Fainter than that it listens for HOME_SETTLE_MS first: it used to take the
+// first access point heard, at -78 dBm or better, while a stronger one was on
+// another channel; two of three such starts at -75 failed, Dec 2026.)
 constexpr uint32_t HOME_BOOT_JOIN_MS          = 60000;
 constexpr uint32_t HOME_GAP_MS                = 15000;   // silent this long = no longer "at home"
+constexpr uint32_t HOME_FRESH_MS              = 5000;    // a reading this old says nothing about the signal here
 constexpr int8_t   HOME_MIN_RSSI              = -85;     // ignore it when this faint
 constexpr uint32_t HOME_RELEASE_MS            = 30000;   // no GPS fix: not heard this long re-arms it
 constexpr uint32_t MAINT_JOIN_TIMEOUT_MS      = 20000;   // could not join in this long: give up
 constexpr uint32_t MAINT_FAST_JOIN_MS         = 6000;    // direct join to the strongest AP; then scan all channels
-constexpr uint32_t MAINT_RETRY_FIRST_MS       = 20000;   // after a failed join, try again this soon ...
-constexpr uint32_t MAINT_RETRY_MAX_MS         = 5UL * 60UL * 1000UL;  // ... doubling up to this
 constexpr uint32_t MAINT_RECOVER_MS           = 10000;   // link must be back this long to cancel leaving
 constexpr float    HOME_DRIVING_MPH           = 10.0f;   // GPS: at least this fast ...
 constexpr uint32_t HOME_DRIVING_MS            = 3000;    // ... for this long = driving: not at home
@@ -8306,7 +8308,7 @@ static void maintStartServices() {
 // as it was at power-on. lock = do not come back until away from home.
 // LOCK  (Exit, idle, command): not again until away HOME_RELEASE_MS.
 // LEAVE (drove off): the same, or sooner once home is strong and steady again.
-// RETRY (join failed): try again while parked, 20 s, 40 s, 80 s ... 5 min.
+// RETRY (join failed): try again while parked, 5 s, 10 s, 20 s ... 5 min.
 static void maintExit(const char* why, uint8_t how) {
   Console.printf("[WEB] leaving web mode (%s), rebooting into listening\n", why);
 #if HOME_SYNC
@@ -8379,11 +8381,11 @@ static void roadEnter(uint32_t now) {
 // Returns false when there is nothing it may join (a HOME_WIFI_BSSID it could
 // not read): then it does not try at all.
 // Which listed access point to join (index into homeBssidList). The first
-// try goes to the one heard most recently (it is beaconing), and so does that
-// try's fallback (on every channel: usually only the channel was off). Each
-// failed try after that moves one further down the list from it, wrapping
-// round: heard, heard + 1, heard + 2 ... so every listed one gets its turn
-// (one that is heard from the driveway but will not take us, one out of reach).
+// try goes to the strongest one just heard (it is beaconing), and so does that
+// try's fallback (on every channel: usually only the channel was off). So does
+// every other try after it; the ones between move down the list from it,
+// wrapping round, so every listed one still gets its turn (homeJoinStep: one
+// that is heard from the driveway but will not take us).
 static int homeListedIndex(const uint8_t* b) {
   for (uint8_t i = 0; i < homeBssidCount; ++i)
     if (memcmp(homeBssidList[i], b, 6) == 0) return i;
@@ -8392,8 +8394,13 @@ static int homeListedIndex(const uint8_t* b) {
 static uint8_t homeJoinPick(const uint8_t* heardBssid) {
   const uint32_t turn = (maintRetryMagic == MAINT_RETRY_MAGIC) ? homeJoinTurn : 0;
   const int heard = homeListedIndex(heardBssid);
-  return static_cast<uint8_t>((static_cast<uint32_t>(heard >= 0 ? heard : 0) + turn) % homeBssidCount);
+  return static_cast<uint8_t>((static_cast<uint32_t>(heard >= 0 ? heard : 0) + homeJoinStep(turn)) % homeBssidCount);
 }
+
+// What this try went for, for the home log when it fails.
+static uint8_t  homeTriedBssid[6] = {};
+static uint8_t  homeTriedChannel  = 0;      // 0 = by a scan
+static void homeTried(const uint8_t* bssid, uint8_t ch) { memcpy(homeTriedBssid, bssid, 6); homeTriedChannel = ch; }
 
 static bool homeJoinAnyChannel() {
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);   // finds it on whatever channel it is on
@@ -8414,6 +8421,7 @@ static bool homeJoinAnyChannel() {
   Console.printf("[HOME] joining listed access point %u of %u (%02X:%02X:%02X:%02X:%02X:%02X)\n",
                  static_cast<unsigned>(pick + 1), static_cast<unsigned>(homeBssidCount),
                  bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+  homeTried(bssid, 0);
   WiFi.begin(HOME_WIFI_SSID, HOME_WIFI_PASSWORD, 0, bssid);
   return true;
 }
@@ -8521,6 +8529,7 @@ static void maintEnter(uint32_t now, const char* why) {
     // scan method the channel is only where the scan STARTS - it still swept
     // every channel first, which took ~5 s of every arrival (assoc_ms).
     WiFi.setScanMethod(WIFI_FAST_SCAN);
+    homeTried(bssid, ch);
     WiFi.begin(HOME_WIFI_SSID, HOME_WIFI_PASSWORD, ch, bssid);
   } else {
     homeJoinAnyChannel();
@@ -8528,8 +8537,9 @@ static void maintEnter(uint32_t now, const char* why) {
   maintActive        = true;
   maintRoad          = false;
   maintConnected     = false;
-  maintStartedAt     = now;
+  maintStartedAt     = millis();         // not `now`: closing the full record above took time of its own
   arrivalStartAt     = now;
+  webEvtReason       = 0;
   arrivalAssocMs     = 0;
   arrivalWasFast     = maintFastJoin;
   maintLastRequestAt = now;
@@ -8893,9 +8903,9 @@ static size_t seenBytesLeft() { return logFileSize(SEEN_Z_PATH) + logFileSize(SE
 static bool uploadMainOk = false, uploadSideFailed = false;
 
 // The small logs first. The full record is most of the bytes: it goes after
-// the arrival report and the update check (maintTick), so an ignition switched
-// off in the middle of it no longer costs those two as well (drives 1000050 to
-// 1000058, Dec 2026: no report, no update check, no word of what was missing).
+// the arrival report (maintTick), so an ignition switched off in the middle of
+// it no longer costs that as well; the update check comes after it, or before
+// it when the last one was cut off.
 // Returns whether it tried (false: nothing new, nothing sent).
 static bool uploadOnArrival(uint32_t now) {
   if (!markLogReady) return false;
@@ -9171,9 +9181,10 @@ static bool updateSigOk(FwMac& mac, const String& sent, const char* build) {
 // Asks <server>/firmware for the newest build. 204 = this one is current.
 // 200 = a different build: it streams straight into the spare app slot,
 // is checked against the MD5 the server sent, and the board reboots into
-// it. Any failure leaves this firmware running untouched.
-static void checkForUpdate(uint32_t now) {
-  if (!receiverReachable()) return;
+// it. Any failure leaves this firmware running untouched. Returns whether the
+// question was answered (false: no answer, or the download was cut off).
+static bool checkForUpdate(uint32_t now) {
+  if (!receiverReachable()) return false;
   String url = serverUrl("/firmware?have=");
   url += AIRWATCH_BUILD;
   url += "&car="; url += CAR_NAME;   // this car's build only
@@ -9186,7 +9197,7 @@ static void checkForUpdate(uint32_t now) {
   }
   HTTPClient http;
   http.setTimeout(20000);
-  if (!http.begin(url)) return;
+  if (!http.begin(url)) return false;
   http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
   const char* keys[] = {"X-Build", "X-MD5", UPDATE_SIG_HEADER};
   http.collectHeaders(keys, 3);
@@ -9196,12 +9207,12 @@ static void checkForUpdate(uint32_t now) {
   if (code == 204) {
     Console.printf("[UPDATE] firmware %s is the newest\n", AIRWATCH_BUILD);
     http.end();
-    return;
+    return true;
   }
   if (code != 200) {
     if (code != 404) Console.printf("[UPDATE] no update check (HTTP %d)\n", code);   // 404: no build yet
     http.end();
-    return;
+    return code == 404;
   }
   const int len = http.getSize();
   const String build = http.header("X-Build");
@@ -9210,12 +9221,12 @@ static void checkForUpdate(uint32_t now) {
   if (updateBadBuild[0] && build == updateBadBuild) {
     Console.printf("[UPDATE] skipping build %s: it crashed here before (waiting for a newer one)\n", build.c_str());
     http.end();
-    return;
+    return true;
   }
   if (len <= 0 || md5.length() != 32 || build.length() == 0) {
     Console.println(F("[UPDATE] server reply incomplete - skipped"));
     http.end();
-    return;
+    return true;
   }
   Console.printf("[UPDATE] installing %s over %s (%d bytes)\n", build.c_str(), AIRWATCH_BUILD, len);
   showNotice("UPDATING", build.c_str(), now);
@@ -9287,7 +9298,7 @@ static void checkForUpdate(uint32_t now) {
     uploadResume();
     showNotice("UPDATE FAIL", sigRefused ? "signature wrong" : notOurs ? "not this board's" : "kept old firmware",
                millis());
-    return;
+    return sigRefused || notOurs;        // cut off on the way: still owed
   }
   lastUpdateMs    = millis() - dlStart;
   lastUpdateBytes = static_cast<uint32_t>(len);
@@ -9301,6 +9312,7 @@ static void checkForUpdate(uint32_t now) {
   journalFlushOngoing();
 #endif
   ESP.restart();   // not locked: still at home, it rejoins (and finds it is current)
+  return true;
 }
 
 #if ENABLE_LINK
@@ -9669,6 +9681,83 @@ static void linkTellTrials() {
 #endif  // AUTO_UPDATE
 #endif  // AUTO_UPLOAD
 
+#if HOME_SYNC && AUTO_UPLOAD
+constexpr uint32_t HOME_SYNC_RETRY_MS = 15000;   // doubling
+constexpr uint8_t  HOME_SYNC_RETRIES  = 4;
+static bool     homeSyncFailed  = false;   // logs are still on the board after the last try
+static uint8_t  homeSyncTries   = 0;
+static uint32_t homeSyncRetryAt = 0;
+
+#if AUTO_UPDATE
+// "An update check is owed": set before the full record is sent, cleared once a
+// check has been answered. In flash, since what it is for is the power going.
+static bool updateOwed() {
+  Preferences p;
+  if (!p.begin("homesync", true)) return false;
+  const bool owed = p.getBool("owed", false);
+  p.end();
+  return owed;
+}
+static void updateOwedSet(bool owed) {
+  if (updateOwed() == owed) return;
+  Preferences p;
+  if (p.begin("homesync", false)) { p.putBool("owed", owed); p.end(); }
+}
+#endif
+
+// Joined at home: everything there is to send, then new firmware. The caller
+// switches Bluetooth back on (uploadResume).
+static void homeSync(uint32_t now) {
+  // Parked at home: Bluetooth scanning shares the radio with Wi-Fi and
+  // slows every transfer, so it pauses until uploads and updates are done.
+  uploadPause();
+  const uint32_t upStart = millis();
+  uploadBytesSent = 0;
+  receiverGone = false;
+  syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
+  wifiStayAwake(true);
+  const bool uploaded = uploadOnArrival(now);
+  uint32_t upMs = millis() - upStart;
+  const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
+  if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
+#if !AUTO_UPDATE
+  homeProofAsk();                 // no update check to prove a new build: one question instead
+#endif
+  auto sendFullRecord = [&]() {
+    if (!uploaded) return;
+    const uint32_t bigStart = millis();
+    uploadFullRecord();
+    upMs += millis() - bigStart;
+    if (receiverReachable()) sendArrivalReport(upMs);   // nothing sent: no arrival to report
+  };
+#if AUTO_UPDATE
+  // Home from a drive: every log first, new firmware after them. Only when the
+  // last arrival never got as far as its update check does that go before the
+  // full record: a car whose power always goes there would otherwise never be
+  // updated (drives 1000050 to 1000058, Dec 2026). A start at home has no logs
+  // to send, so there it is only the update check.
+  const bool checkFirst = updateOwed();
+  if (!checkFirst) {
+    if (bigNext) updateOwedSet(true);
+    sendFullRecord();
+  }
+  if (checkForUpdate(millis())) updateOwedSet(false);   // restarts if there was one: what is left follows then
+  uploadPause();                  // a failed update switched Bluetooth back on
+  if (checkFirst) sendFullRecord();
+#else
+  sendFullRecord();
+#endif
+  homeSyncFailed = uploadHasNews();
+  // Last: the receiver answers only once it has gone through what was just
+  // sent (7 s after drive 301's), and everything else used to wait for it.
+  fetchQuietList();
+#if AUTO_UPDATE && ENABLE_LINK
+  linkUpdateHelpers();
+#endif
+  wifiStayAwake(false);
+}
+#endif
+
 // Runs every loop() while a web mode is up.
 static void maintTick(uint32_t now) {
   if (!maintActive) return;
@@ -9693,6 +9782,7 @@ static void maintTick(uint32_t now) {
       maintExit("driving away", MAINT_EXIT_LEAVE);
     }
     if (!maintConnected) {
+      const uint32_t joiningMs = timeReached(now, maintStartedAt) ? now - maintStartedAt : 0;
       if (up && !homeJoinedListedAp()) {
         Console.printf("[HOME] joined %s, which is not in HOME_WIFI_BSSID: leaving at once\n", WiFi.BSSIDstr().c_str());
         WiFi.disconnect(false, false);
@@ -9729,42 +9819,13 @@ static void maintTick(uint32_t now) {
                           "(same network, no client isolation / IoT firewall)"));
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
-        // Parked at home: Bluetooth scanning shares the radio with Wi-Fi and
-        // slows every transfer, so it pauses until uploads and updates are done.
-        uploadPause();
-        const uint32_t upStart = millis();
-        uploadBytesSent = 0;
-        receiverGone = false;
-        syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
-        wifiStayAwake(true);
-        const bool uploaded = uploadOnArrival(now);
-        uint32_t upMs = millis() - upStart;
-        const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
-        if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
-#if !AUTO_UPDATE
-        homeProofAsk();                 // no update check to prove a new build: one question instead
-#endif
-#if AUTO_UPDATE
-        checkForUpdate(millis());       // restarts if there was one: the full record and the helpers follow then
-        uploadPause();                  // a failed update switched Bluetooth back on
-#endif
-        if (uploaded) {
-          const uint32_t bigStart = millis();
-          uploadFullRecord();
-          upMs += millis() - bigStart;
-          if (receiverReachable()) sendArrivalReport(upMs);   // nothing sent: no arrival to report
-        }
-        // Last: the receiver answers only once it has gone through what was just
-        // sent (7 s after drive 301's), and everything else used to wait for it.
-        fetchQuietList();
-#if AUTO_UPDATE && ENABLE_LINK
-        linkUpdateHelpers();
-#endif
-        wifiStayAwake(false);
+        homeSync(now);
+        homeSyncTries   = 0;
+        homeSyncRetryAt = millis() + HOME_SYNC_RETRY_MS;
         maintLastRequestAt = millis();
 #endif
         uploadResume();                 // Bluetooth back on (paused since the join started)
-      } else if (maintFastJoin && maintAssocAt == 0 && (now - maintStartedAt) >= MAINT_FAST_JOIN_MS) {
+      } else if (maintFastJoin && maintAssocAt == 0 && joiningMs >= MAINT_FAST_JOIN_MS) {
         // Not even associated: that AP did not take us, scan every channel.
         // (Associated and only waiting for an address is left alone: giving
         // up then threw away a join that was about to finish.)
@@ -9772,11 +9833,31 @@ static void maintTick(uint32_t now) {
         Console.println(F("[HOME] fast join did not connect: scanning all channels"));
         WiFi.disconnect(false, false);
         homeJoinAnyChannel();
-      } else if ((now - maintStartedAt) >= MAINT_JOIN_TIMEOUT_MS) {
-        maintExit("could not join home Wi-Fi in 20 s (out of range, or check secrets.h) - will retry", MAINT_EXIT_RETRY);
+      } else if (joiningMs >= MAINT_JOIN_TIMEOUT_MS) {
+        char why[150];
+        snprintf(why, sizeof(why), "could not join home Wi-Fi in 20 s (%s; access point ..%02X:%02X, %s, reason %u) - will retry",
+                 maintAssocAt ? "no address from the router" : "out of range, or check secrets.h",
+                 homeTriedBssid[4], homeTriedBssid[5], homeTriedChannel ? "direct" : "by scan",
+                 static_cast<unsigned>(webEvtReason));
+        maintExit(why, MAINT_EXIT_RETRY);
       }
       return;
     }
+#if AUTO_UPLOAD
+    // Joined, but not everything went (the receiver did not answer, the link
+    // stalled): once more while parked here, 15 s, 30 s, 60 s and 120 s later.
+    // It used to try once, sit in web mode until the idle timeout and then stay
+    // out until the car had left: only a power cycle sent the logs.
+    if (up && homeSyncFailed && homeSyncTries < HOME_SYNC_RETRIES && timeReached(now, homeSyncRetryAt)) {
+      ++homeSyncTries;
+      homeLog(now, "not everything was sent: trying again (%u of %u)", static_cast<unsigned>(homeSyncTries),
+              static_cast<unsigned>(HOME_SYNC_RETRIES));
+      homeSync(now);
+      uploadResume();
+      homeSyncRetryAt = millis() + (HOME_SYNC_RETRY_MS << homeSyncTries);
+      return;                            // `now` is long past
+    }
+#endif
     // Drove off: router gone, or so weak you are clearly leaving. Time
     // without a usable link adds up across drop-outs (the edge of its range,
     // around a corner); only MAINT_RECOVER_MS of steady link clears it.
@@ -9834,6 +9915,16 @@ static void maintTick(uint32_t now) {
 #endif  // WEB_UI
 
 #if HOME_SYNC
+// The strongest home access point of the last few seconds: with several, the
+// last beacon heard may be the one at the far end of the house.
+static int homeStrongest(uint32_t now) {
+  portENTER_CRITICAL(&homeBestMux);
+  const int8_t   best = homeBestRssi;
+  const uint32_t at   = homeBestAt;
+  portEXIT_CRITICAL(&homeBestMux);
+  return (best > -127 && (!timeReached(now, at + HOME_FRESH_MS))) ? best : homeBeaconRssi;
+}
+
 // Passive mode: has the home network been in steady view long enough?
 static void homeTick(uint32_t now) {
   static uint32_t lastCount   = 0;
@@ -9859,7 +9950,7 @@ static void homeTick(uint32_t now) {
   if (!stoppedNow) stoppedSince = 0;
   else if (stoppedSince == 0) stoppedSince = now;
   const bool heardNow = haveSeen && (now - lastSeen) < HOME_GAP_MS;
-  const uint32_t settleMs = (now < HOME_BOOT_JOIN_MS && homeBeaconRssi >= HOME_JOIN_RSSI) ? 0 : HOME_SETTLE_MS;
+  const uint32_t settleMs = (now < HOME_BOOT_JOIN_MS && homeStrongest(now) >= HOME_ROLL_RSSI) ? 0 : HOME_SETTLE_MS;
   const bool settled  = streak && (now - streakStart) >= settleMs;
   homePosLearn(now, heardNow ? homeBeaconRssi : -127);   // parked next to your Wi-Fi: this is home
 
@@ -9876,6 +9967,11 @@ static void homeTick(uint32_t now) {
   // (GPS drift, or parked away from the learned spot) it joins once stopped.
   // No fix or no spot yet: the Wi-Fi signal decides, as before.
   const HomeArea area = homeArea(now);
+  // In the home area since. A fix that is lost, or drifts past its edge and
+  // back, does not start this again: only leaving or driving does.
+  static uint32_t insideSince = 0;
+  if (area == AREA_OUTSIDE || (gpsFixFresh(now) && gps.speedMph >= HOME_ROLL_MPH)) insideSince = 0;
+  else if (insideSince == 0 && area == AREA_INSIDE) insideSince = now;
   if (!driveLeftHome && (area == AREA_OUTSIDE || homeDriving(now) ||
                          (haveSeen ? now - lastSeen : now) >= HOME_RELEASE_MS)) {
     driveLeftHome = true;
@@ -9955,6 +10051,10 @@ static void homeTick(uint32_t now) {
   if (homeDriving(now)) { hold(3, "driving (GPS 10+ mph)"); return; }
 
   if (area == AREA_INSIDE) {
+    const HomeGo go = homeInsideGo(haveSeen && (now - lastSeen) < HOME_FRESH_MS, homeStrongest(now), gps.speedMph,
+                                   stoppedSince ? now - stoppedSince : 0, insideSince ? now - insideSince : 0);
+    if (go == HOME_GO_ROLLING) { hold(3, "driving (GPS 10+ mph)"); return; }
+    if (go == HOME_GO_WEAK)    { hold(9, "in the home area, still weak and not parked yet"); return; }
     const bool policeMoving = alertView.active && alertView.tier == TIER_HIGH && !alertView.quiet && !stoppedNow;
     if (policeMoving) { hold(4, "POLICE alert while moving"); return; }
     arrivalHeardAt = heardNow ? streakStart : now;
@@ -9979,7 +10079,7 @@ static void homeTick(uint32_t now) {
   // Not from the street: a decent signal, or stopped a while (a stop sign
   // down the road is only a few seconds), or heard for a while.
   const bool stoppedLong = stoppedSince != 0 && (now - stoppedSince) >= HOME_NEAR_STOPPED_MS;
-  const bool joinable = homeBeaconRssi >= HOME_JOIN_RSSI || stoppedLong ||
+  const bool joinable = homeStrongest(now) >= HOME_JOIN_RSSI || stoppedLong ||
                         (now - streakStart) >= HOME_JOIN_ANYWAY_MS;
   if (!settled) return;
   if (holdForAlert) { hold(4, "POLICE alert while moving"); return; }
@@ -10858,8 +10958,7 @@ void setup() {
       homeNoTxBoost = (esp_reset_reason() == ESP_RST_BROWNOUT);   // the supply sagged: no extra power
     }
     if ((sw || crashedInWeb) && maintRetryMagic == MAINT_RETRY_MAGIC && !homeLocked) {
-      const uint8_t n = static_cast<uint8_t>(std::min<uint32_t>(maintRetryCount, 5));
-      const uint32_t wait = std::min<uint32_t>(MAINT_RETRY_FIRST_MS << (n ? n - 1 : 0), MAINT_RETRY_MAX_MS);
+      const uint32_t wait = homeRetryWaitMs(maintRetryCount, crashedInWeb);
       homeRetryAt = millis() + wait;
       homeLog(millis(), "boot: last join %s - trying again in %lu s",
               crashedInWeb ? (homeNoTxBoost ? "browned out (power dip)"

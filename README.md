@@ -411,7 +411,7 @@ The rules below apply when there's no GPS fix (a garage, a cold start).
 
 **At home.** When the board has heard your home network for about 3 s, it pauses
 Wi-Fi listening (Bluetooth keeps running) and joins it. In the first minute
-after power-on it joins on the first beacon it hears at a decent signal (-78
+after power-on it joins on the first beacon it hears at a good signal (-70
 dBm or better): the car can't have driven past the end of the street yet. Once
 joined, it uploads the logs first, then fetches the quiet list, then checks for
 a firmware update (and only then updates the helper boards). It goes straight to the
@@ -427,7 +427,7 @@ you're moving, for at most 2 minutes. Open
     after a minute backs off and tries again later;
   - straight away if the GPS shows you driving (10 mph or more for 3 s);
   - when joining hasn't worked within 20 s. It tries again while parked: after
-    20 s, 40 s, 80 s and so on, up to every 5 minutes;
+    5 s, 10 s, 20 s and so on, up to every 5 minutes;
   - when you press Exit;
   - after 15 minutes with no page requests.
 - After that it stays out of home mode until it hasn't heard home for 30 s,
@@ -478,9 +478,15 @@ home Wi-Fi.
   board only deletes its copy if both match.
 - If the receiver is down or the transfer breaks, the logs stay on the board and
   are sent first on the next arrival.
-- The small logs go first, then the arrival report and the update check, and the
-  full record (most of the bytes) last. If the power goes in the middle of it,
-  the Board tab's **Arrivals home** says so, with how much is still on the board.
+- The small logs go first, then the arrival report, the full record (most of the
+  bytes), and only then the update check. If the power goes in the middle of the
+  full record, the Board tab's **Arrivals home** says so, with how much is still
+  on the board, and the next time the update check goes before it, so a car whose
+  power always goes there still gets its updates.
+- If the receiver doesn't answer or the transfer stalls, the board tries again
+  while you're parked: 15 s, 30 s, 1 min and 2 min later.
+- It starts joining once the signal is good or the car has stopped (at the latest
+  8 s after stopping), not while still rolling up the street with a faint signal.
 - The screen shows `UPLOADED`, or `UPLOAD FAIL` with two long beeps. `full
   record kept` under `UPLOADED` means the receiver is too old to take it.
 - Nothing new since the last upload (no marks, alerts, samples, full record or

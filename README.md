@@ -483,6 +483,8 @@ home Wi-Fi.
   full record, the Board tab's **Arrivals home** says so, with how much is still
   on the board, and the next time the update check goes before it, so a car whose
   power always goes there still gets its updates.
+- The full record goes in pieces of about 128 KB. Cut off part-way, it carries on
+  at the next arrival from the last piece the receiver confirmed.
 - If the receiver doesn't answer or the transfer stalls, the board tries again
   while you're parked: 15 s, 30 s, 1 min and 2 min later.
 - It starts joining once the signal is good or the car has stopped (at the latest

@@ -675,6 +675,7 @@ constexpr size_t   LOG_WRITE_CHUNK            = 4096;   // a block goes to flash
 #define SEEN_PATH       "/seen.log"       // plain: never written (the record needs PSRAM), read if present
 #define SEEN_Z_PATH     "/seen.z"
 #define SEEN_Z_PENDING_PATH "/seen.z.pending"
+#define SEEN_Z_SENT_PATH "/seen.z.sent"          // how much of the pending one the receiver has (ZlogSent)
 constexpr uint32_t SEEN_SWEEP_MS              = 2000;    // how often ended stays are looked for
 constexpr uint32_t SEEN_FLUSH_MS              = 60000;   // a block a minute (or sooner, see below)
 constexpr size_t   SEEN_FLUSH_BYTES           = 96 * 1024;    // ... or once this much text is waiting
@@ -4779,7 +4780,7 @@ static void eraseMarkLog() {
   LittleFS.remove(SEEN_Z_PATH);
   seenPending.clear();
   for (const char* p : {MARKS_PENDING_PATH, ALERTS_PENDING_OLD_PATH, ALERTS_PENDING_PATH, SAMPLES_PENDING_PATH,
-                        MARKS_Z_PENDING_PATH, SAMPLES_Z_PENDING_PATH, SEEN_Z_PENDING_PATH,
+                        MARKS_Z_PENDING_PATH, SAMPLES_Z_PENDING_PATH, SEEN_Z_SENT_PATH, SEEN_Z_PENDING_PATH,
                         RESETS_PENDING_PATH, HOME_LOG_PENDING_PATH})
     LittleFS.remove(p);   // copies left by a failed upload
   markLogRefreshUsage();
@@ -8624,21 +8625,24 @@ static uint8_t* loadUpload(const char* path, size_t& size) {
   return mem;
 }
 
-static bool fileCrc(const char* path, size_t& size, uint32_t& crc) {
+// len: only that many bytes, from `at` on. False when not all of it could be read.
+static bool fileCrc(const char* path, size_t& size, uint32_t& crc, size_t at = 0, size_t len = 0) {
   File f = LittleFS.open(path, FILE_READ);
   if (!f) return false;
+  const size_t want = len ? len : f.size();
+  if (at && !f.seek(at)) { f.close(); return false; }
   static uint8_t buf[1024];
   size = 0;
   crc  = 0;
-  while (f.available()) {
-    const size_t n = f.read(buf, sizeof(buf));
+  while (size < want) {
+    const size_t n = f.read(buf, std::min(sizeof(buf), want - size));
     if (n == 0) break;
     crc = crc32Update(crc, buf, n);
     size += n;
     feedLoopWatchdog();                // megabytes of full record: not part of the freeze limit
   }
   f.close();
-  return true;
+  return size == want;
 }
 
 // Sends one file; true only when the receiver confirmed an identical copy.
@@ -8742,7 +8746,7 @@ class UploadSource : public Stream {
   int available() override {
     if (millis() - t0_ > UPLOAD_FILE_MAX_MS) return 0;
     feedLoopWatchdog();
-    if (f_) return f_->available();
+    if (f_) return std::min<size_t>(f_->available(), left_);
     return left_ > 0x7FFFFFFFUL ? 0x7FFFFFFF : static_cast<int>(left_);
   }
   int read() override {
@@ -8761,8 +8765,12 @@ class UploadSource : public Stream {
 
  private:
   size_t take(uint8_t* buf, size_t n) {
-    if (f_) return f_->read(buf, n);
     if (n > left_) n = left_;
+    if (f_) {                                        // a file, or the part of it from where it stands
+      const size_t got = f_->read(buf, n);
+      left_ -= got;
+      return got;
+    }
     memcpy(buf, mem_, n);
     mem_ += n;
     left_ -= n;
@@ -8776,17 +8784,34 @@ class UploadSource : public Stream {
 
 // Sends one file; true only when the receiver confirmed an identical copy.
 // zblocks: a stored compressed log, sent as it is; the receiver confirms
-// those exact bytes, then unpacks them.
-static bool uploadFile(const char* path, const char* kind, bool zblocks = false) {
-  size_t size = 0;
-  uint32_t crc = 0;
-  uint8_t* mem = loadUpload(path, size);
-  if (mem) {
-    for (size_t at = 0; at < size; at += 65536) {
-      crc = crc32Update(crc, mem + at, std::min<size_t>(size - at, 65536));
+// those exact bytes, then unpacks them. len: only that many bytes, from `at` on.
+static uint8_t* loadPiece(const char* path, size_t at, size_t len) {
+  File f = LittleFS.open(path, FILE_READ);
+  if (!f) return nullptr;
+  uint8_t* mem = static_cast<uint8_t*>(ps_malloc(len));
+  size_t got = 0;
+  if (mem && f.seek(at)) {
+    while (got < len) {
+      const size_t n = f.read(mem + got, std::min<size_t>(len - got, 16384));
+      if (n == 0) break;
+      got += n;
       feedLoopWatchdog();
     }
-  } else if (!fileCrc(path, size, crc)) {
+  }
+  f.close();
+  if (mem && got != len) { free(mem); mem = nullptr; }
+  return mem;
+}
+static bool uploadFile(const char* path, const char* kind, bool zblocks = false, size_t at = 0, size_t len = 0) {
+  size_t size = len;
+  uint32_t crc = 0;
+  uint8_t* mem = len ? loadPiece(path, at, len) : loadUpload(path, size);
+  if (mem) {
+    for (size_t i = 0; i < size; i += 65536) {
+      crc = crc32Update(crc, mem + i, std::min<size_t>(size - i, 65536));
+      feedLoopWatchdog();
+    }
+  } else if (!fileCrc(path, size, crc, at, len)) {    // no memory for it: from the flash
     return false;
   }
   if (size == 0) return true;                       // nothing to keep
@@ -8804,6 +8829,7 @@ static bool uploadFile(const char* path, const char* kind, bool zblocks = false)
   if (!z && !mem) {
     f = LittleFS.open(path, FILE_READ);
     if (!f) return false;
+    if (at && !f.seek(at)) { f.close(); return false; }
   }
   char url[240];
   int urlLen = snprintf(url, sizeof(url), "%s?kind=%s&drive=%lu&mac=%s&car=%s", UPLOAD_URL, kind,
@@ -8882,6 +8908,62 @@ static bool uploadLog(const char* livePath, const char* pendingPath, const char*
   return true;
 }
 
+// The full record, a piece at a time. The car's power goes with the ignition,
+// and a file sent whole began again from the start at the next arrival, however
+// little had been missing. Each piece is an upload of its own (whole blocks, so
+// the receiver unpacks it like any other), and how far it got is noted after
+// each one is confirmed. Cut off between the two, that piece goes twice: the
+// receiver keeps one of each stay.
+constexpr size_t SEEN_PIECE_BYTES = 128 * 1024;
+static size_t seenSentBytes() {
+  File f = LittleFS.open(SEEN_Z_SENT_PATH, FILE_READ);
+  if (!f) return 0;
+  ZlogSent z{};
+  const bool whole = f.read(reinterpret_cast<uint8_t*>(&z), sizeof(z)) == sizeof(z);
+  f.close();
+  return whole ? zlogSentFrom(z, logFileSize(SEEN_Z_PENDING_PATH)) : 0;
+}
+static bool uploadSeenLog() {
+  if (!LittleFS.exists(SEEN_Z_PENDING_PATH)) {
+    if (!LittleFS.exists(SEEN_Z_PATH)) return true;
+    LittleFS.remove(SEEN_Z_SENT_PATH);                 // an older one's
+    if (!LittleFS.rename(SEEN_Z_PATH, SEEN_Z_PENDING_PATH)) return false;
+  }
+  // Opened here, not logFileSize(): that says 0 for a file it could not open
+  // just now, and an unsent record would be removed below as finished.
+  File whole = LittleFS.open(SEEN_Z_PENDING_PATH, FILE_READ);
+  if (!whole) return false;
+  const size_t size = whole.size();
+  whole.close();
+  size_t at = std::min(seenSentBytes(), size);
+  if (at) Console.printf("[UPLOAD] seen: going on at %u of %u bytes\n", static_cast<unsigned>(at),
+                         static_cast<unsigned>(size));
+  while (at < size) {
+    File f = LittleFS.open(SEEN_Z_PENDING_PATH, FILE_READ);
+    if (!f) return false;
+    const size_t end = zlogPieceEnd([&f](size_t pos, uint8_t* h) { return f.seek(pos) && f.read(h, ZLOG_FRAME) == ZLOG_FRAME; },
+                                    at, size, SEEN_PIECE_BYTES);
+    f.close();
+    char text[24];
+    snprintf(text, sizeof(text), "full record %u%%", static_cast<unsigned>(static_cast<uint64_t>(at) * 100 / size));
+    showNotice("UPLOADING", text, millis());
+    refreshDisplay(true);
+    feedLoopWatchdog();
+    const bool sent = uploadFile(SEEN_Z_PENDING_PATH, "seen", true, at, end - at);
+    feedLoopWatchdog();
+    if (!sent) return false;
+    at = end;
+    if (at < size) {
+      const ZlogSent z = zlogSentMake(size, at);
+      f = LittleFS.open(SEEN_Z_SENT_PATH, FILE_WRITE);
+      if (f) { f.write(reinterpret_cast<const uint8_t*>(&z), sizeof(z)); f.close(); }
+    }
+  }
+  LittleFS.remove(SEEN_Z_SENT_PATH);                   // first: without it the file is only sent again
+  LittleFS.remove(SEEN_Z_PENDING_PATH);
+  return true;
+}
+
 // Anything to send? Marks, alerts, samples, the full record, crash history - or
 // a copy an earlier upload left. The home log alone is not news: it goes along
 // with the next upload, so starting the car at home sends nothing.
@@ -8897,7 +8979,7 @@ static bool uploadHasNews() {
 }
 
 // The full record still on the board, in bytes (0: none).
-static size_t seenBytesLeft() { return logFileSize(SEEN_Z_PATH) + logFileSize(SEEN_Z_PENDING_PATH); }
+static size_t seenBytesLeft() { return logFileSize(SEEN_Z_PATH) + logFileSize(SEEN_Z_PENDING_PATH) - seenSentBytes(); }
 
 // Everything but the full record went (uploadFullRecord needs to know).
 static bool uploadMainOk = false, uploadSideFailed = false;
@@ -8976,7 +9058,7 @@ static void uploadFullRecord() {
     }
   }
   for (int pass = 0; pass < 2 && ok && uploadSeen; ++pass)
-    ok = uploadLog(SEEN_Z_PATH, SEEN_Z_PENDING_PATH, "seen", true);
+    ok = uploadSeenLog();
   const bool seenLeft = seenOnBoard();
   if (ok && !uploadSeen && seenLeft)
     Console.println(F("[UPLOAD] seen: the receiver is too old for the full record - kept on the board; update the receiver"));
@@ -9183,6 +9265,7 @@ static bool updateSigOk(FwMac& mac, const String& sent, const char* build) {
 // is checked against the MD5 the server sent, and the board reboots into
 // it. Any failure leaves this firmware running untouched. Returns whether the
 // question was answered (false: no answer, or the download was cut off).
+static void updateOwedSet(bool owed);
 static bool checkForUpdate(uint32_t now) {
   if (!receiverReachable()) return false;
   String url = serverUrl("/firmware?have=");
@@ -9231,6 +9314,9 @@ static bool checkForUpdate(uint32_t now) {
   Console.printf("[UPDATE] installing %s over %s (%d bytes)\n", build.c_str(), AIRWATCH_BUILD, len);
   showNotice("UPDATING", build.c_str(), now);
   refreshDisplay(true);
+  // Its turn is taken: a download the power cuts off every time must not go
+  // before the full record at every arrival, or that would never be sent.
+  updateOwedSet(false);
   uploadPause();
   Update.onProgress([](size_t, size_t) { feedLoopWatchdog(); });
   const uint32_t dlStart = millis();
@@ -9690,7 +9776,7 @@ static uint32_t homeSyncRetryAt = 0;
 
 #if AUTO_UPDATE
 // "An update check is owed": set before the full record is sent, cleared once a
-// check has been answered. In flash, since what it is for is the power going.
+// check has been answered or its download begins. In flash, since what it is for is the power going.
 static bool updateOwed() {
   Preferences p;
   if (!p.begin("homesync", true)) return false;
@@ -9712,7 +9798,6 @@ static void homeSync(uint32_t now) {
   // slows every transfer, so it pauses until uploads and updates are done.
   uploadPause();
   const uint32_t upStart = millis();
-  uploadBytesSent = 0;
   receiverGone = false;
   syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
   wifiStayAwake(true);
@@ -9819,6 +9904,7 @@ static void maintTick(uint32_t now) {
                           "(same network, no client isolation / IoT firewall)"));
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
+        uploadBytesSent = 0;              // of this arrival, all its tries together
         homeSync(now);
         homeSyncTries   = 0;
         homeSyncRetryAt = millis() + HOME_SYNC_RETRY_MS;

@@ -139,6 +139,50 @@ int main() {
     Result r = decode(junk, 4096);
     assert(r.d.lost() && r.d.blocks() == 1 && r.text == plain[0]);
   }
+  // sent in pieces: whole blocks, nothing missing, twice or cut in two
+  {
+    auto pieces = [](const std::vector<uint8_t>& f, size_t want, size_t from = 0) {
+      auto rd = [&f](size_t at, uint8_t* h) {
+        if (at + ZLOG_FRAME > f.size()) return false;
+        memcpy(h, f.data() + at, ZLOG_FRAME);
+        return true;
+      };
+      std::vector<size_t> ends;
+      while (from < f.size()) {
+        const size_t end = zlogPieceEnd(rd, from, f.size(), want);
+        assert(end > from && end <= f.size());         // always gets on, never past the end
+        ends.push_back(from = end);
+      }
+      return ends;
+    };
+    std::string all;
+    for (const std::string& t : plain) all += t;
+    for (size_t want : {size_t{1}, enc[0].size(), enc[0].size() + enc[1].size(), file.size() - 1, file.size(), size_t{1} << 30}) {
+      std::string got;
+      size_t from = 0;
+      for (size_t end : pieces(file, want)) {
+        Result r = decode(std::vector<uint8_t>(file.begin() + from, file.begin() + end), 777);
+        assert(r.d.clean() && (end - from <= want || r.d.blocks() == 1));
+        got += r.text;
+        from = end;
+      }
+      assert(got == all);
+    }
+    assert(pieces(file, 1).size() == plain.size() && pieces(file, file.size()).size() == 1);
+    // damage in a frame, or a file cut off: the good blocks, then the rest in one go
+    std::vector<uint8_t> junk = file;
+    junk[enc[0].size()] = '#';
+    assert((pieces(junk, 1) == std::vector<size_t>{enc[0].size(), file.size()}));
+    std::vector<uint8_t> cut(file.begin(), file.begin() + enc[0].size() + 5);
+    assert((pieces(cut, 1 << 30) == std::vector<size_t>{enc[0].size(), cut.size()}));
+    std::vector<uint8_t> huge = {'A', 'Z', 1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2};
+    assert((pieces(huge, 1) == std::vector<size_t>{huge.size()}));
+    // the note of how far it got: only for that file, and only undamaged
+    ZlogSent z = zlogSentMake(1000, 600);
+    assert(zlogSentFrom(z, 1000) == 600 && zlogSentFrom(z, 1001) == 0 && zlogSentFrom(ZlogSent{}, 0) == 0);
+    z.sent = 700;
+    assert(zlogSentFrom(z, 1000) == 0 && zlogSentFrom(zlogSentMake(1000, 1001), 1000) == 0);
+  }
   printf("zlog: blocks round-trip at every chunk size; damaged, cut-off and foreign data handled\n");
   return 0;
 }

@@ -196,3 +196,40 @@ class ZlogDecoder {
   uint32_t left_ = 0, blocks_ = 0, damaged_ = 0;
   bool inBlock_ = false, bad_ = false, done_ = false, lost_ = false, stopped_ = false;
 };
+
+// Where the next piece of a file of blocks ends, for sending it a piece at a
+// time: whole blocks from `from` up to `want` bytes, or one block when that is
+// bigger. read(at, frame) gets ZLOG_FRAME bytes at `at`, false if it cannot.
+// Something that is not a frame (damage), or a block cut off by the end of the
+// file: the good blocks before it first, then all the rest in one piece, as the
+// whole file used to go, so nothing is left behind.
+template <typename Read>
+static inline size_t zlogPieceEnd(Read read, size_t from, size_t size, size_t want) {
+  size_t at = from;
+  while (at < size) {
+    uint8_t h[ZLOG_FRAME];
+    uint32_t len = 0;
+    if (size - at > ZLOG_FRAME && read(at, h) && h[0] == ZLOG_MAGIC0 && h[1] == ZLOG_MAGIC1 && h[2] == ZLOG_VERSION)
+      len = static_cast<uint32_t>(h[4]) | (static_cast<uint32_t>(h[5]) << 8) |
+            (static_cast<uint32_t>(h[6]) << 16) | (static_cast<uint32_t>(h[7]) << 24);
+    if (len == 0 || len > size - at - ZLOG_FRAME) return at > from ? at : size;
+    const size_t next = at + ZLOG_FRAME + len;
+    if (at > from && next - from > want) return at;
+    at = next;
+  }
+  return size;
+}
+
+// How far a file had been sent, kept beside it over a power cut. Only believed
+// for a file of the same size: a wrong place would skip records.
+struct ZlogSent { uint32_t magic, size, sent, check; };
+constexpr uint32_t ZLOG_SENT_MAGIC = 0x5A534E54UL;
+static inline ZlogSent zlogSentMake(size_t size, size_t sent) {
+  ZlogSent z{ZLOG_SENT_MAGIC, static_cast<uint32_t>(size), static_cast<uint32_t>(sent), 0};
+  z.check = ~(z.magic ^ z.size ^ (z.sent * 2654435761UL));
+  return z;
+}
+static inline size_t zlogSentFrom(const ZlogSent& z, size_t size) {
+  const ZlogSent want = zlogSentMake(size, z.sent);
+  return (z.magic == want.magic && z.size == want.size && z.check == want.check && z.sent <= size) ? z.sent : 0;
+}

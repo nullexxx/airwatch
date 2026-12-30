@@ -3058,6 +3058,22 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             break
         _time.sleep(0.05)
     assert sorted(r["mac"] for r in _rows) == ["00:30:44:AA:BB:01", "00:30:44:AA:BB:02", "11:22:33:44:55:66", "AA:AA:AA:AA:AA:01"]
+    # The board sends the full record in pieces (uploadSeenLog), each whole blocks and an upload
+    # of its own. Power cut after a piece is confirmed, before the board has noted it: it comes
+    # again, here after a later one. One of each stay is kept, the longer.
+    for _piece in (_b1, _b2, _b1):
+        _pz = _blk(_piece)
+        _req = urllib.request.Request(_base + "/upload?kind=seen&drive=300", data=_pz, method="POST",
+                                      headers={"X-AirWatch-Token": "t0ken", "X-AirWatch-Encoding": "zblocks"})
+        assert urllib.request.urlopen(_req).read().decode() == f"OK {len(_pz)} {_z.crc32(_pz) & 0xFFFFFFFF:08x}"
+    for _i in range(100):
+        with _rx.STORE.db() as _c:
+            if _c.execute("SELECT count(*) FROM files WHERE kind='seen'").fetchone()[0] == 4:
+                break
+        _time.sleep(0.05)
+    else:
+        raise AssertionError("a piece was not indexed")
+    assert sorted(map(str, _rx.STORE.seen(drive=300))) == sorted(map(str, _rows))
     _p2 = next(r for r in _rows if r["mac"] == "00:30:44:AA:BB:02")
     assert _p2["dur"] == 180 and _p2["ongoing"] == 0 and _p2["best"] == -75 and _p2["probes"] == ["govt", "HomeNet"]
     _p1 = next(r for r in _rows if r["mac"] == "00:30:44:AA:BB:01")
@@ -3124,7 +3140,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     _dl = urllib.request.Request(_base + "/api/drive/delete", data=json.dumps({"drive": 300, "confirm": 300}).encode(),
                                  headers={"Content-Type": "application/json", "X-AirWatch": "1"})
     _r = json.loads(urllib.request.urlopen(_dl).read())
-    assert _r["records"] == 3 and _r["rows"] == 6, _r          # the mark and both #SEEN blocks; 1 mark + 1 line + 4 stays
+    assert _r["records"] == 6 and _r["rows"] == 6, _r          # the mark and five #SEEN blocks (three sent again as pieces); 1 mark + 1 line + 4 stays
     assert _rx.STORE.seen(drive=300) == [] and not os.path.exists(_saved[0])
     _srv.shutdown()
     del os.environ["AIRWATCH_DB"]

@@ -282,6 +282,9 @@ SINCE_START_S = 120
 SINCE_START_MIN_S = 300
 SEEN_WINDOW_S = 30        # the finder's baseline unit from the full record: as long as a press covers
 SEEN_PRESS_GAP_S = 300    # windows this close to a police / not-sure press are not "elsewhere"
+# A stretch of the full record is a pass only with this many different devices in it:
+# one or two can be a blip, several say the board was listening as the car passed.
+SEEN_PASS_MIN_DEVICES = 4
 MARK_REACH_S = 90         # a mark lists what alerted up to this long before it (the board's MARK_EARLIER_MS)
 CAR_SPAN = 1_000_000      # drive numbers here: car index x this + the car's own number (receiver.py)
 
@@ -347,6 +350,11 @@ def _parts(items, n=500):
     """In pieces small enough for one IN (...) query."""
     items = list(items)
     return (items[i:i + n] for i in range(0, len(items), n))
+
+
+def _within(times, m, gap):
+    """Is this snapshot within gap seconds of one of its drive's times ({drive: [seconds]})?"""
+    return any(abs((m["uptime"] or 0) - u) <= gap for u in times.get(m["drive"], ()))
 
 
 def _iso(t0, start):
@@ -3493,9 +3501,15 @@ class Store:
     def _passes_without_police(snaps, police, skip=()):
         """police mark id -> the other snapshots taken within PLACE_NEAR_M of it when
         no police were marked (another drive, or PLACE_APART_S from the press).
-        These are the passes. Whether a device heard on one of them belongs to the
-        place is _part_of_place's question, and it asks more of the press's own drive."""
-        others = [(i, m) for i, m in snaps.items() if i not in police and i not in skip and m["lat"] is not None]
+        A background sample within PLACE_APART_S of any police or not-sure press of
+        its own drive is no pass for any press: the same cruiser there two days
+        running, missed by the second day's press but heard by a sample a minute
+        later, was taken for part of the place. A "nothing there" press stays: there
+        you looked. Whether a device heard on a pass belongs to the place is
+        _part_of_place's question, and it asks more of the press's own drive."""
+        press_up = Store._press_times(snaps)
+        others = [(i, m) for i, m in snaps.items() if i not in police and i not in skip and m["lat"] is not None
+                  and not (m["saw"] == "AUTO" and _within(press_up, m, PLACE_APART_S))]
         near = {}
         for mid in police:
             p = snaps[mid]
@@ -3504,6 +3518,114 @@ class Store:
                 if not (m["drive"] == p["drive"] and abs((m["uptime"] or 0) - (p["uptime"] or 0)) <= PLACE_APART_S)
                 and dist_m(p["lat"], p["lon"], m["lat"], m["lon"]) <= PLACE_NEAR_M}
         return near
+
+    @staticmethod
+    def _press_times(snaps):
+        """drive -> the times of its police and not-sure presses."""
+        out = {}
+        for m in snaps.values():
+            if m["saw_effective"] in ("POLICE", "UNSURE"):
+                out.setdefault(m["drive"], []).append(m["uptime"] or 0)
+        return out
+
+    def _record_passes(self, c, snaps, police):
+        """The passes without police from the full record, for the drives that have one
+        (their 3-minute samples miss most passes). A pass: one drive's stays heard best
+        within PLACE_NEAR_M of a police press, less than ENCOUNTER_GAP_S apart. It
+        counts once however long you were there and however many presses it is near.
+        Timed by best_at, the moment the stay's position is from: a stay itself can
+        last a quarter of an hour (earbuds in the car), nearly all of it elsewhere.
+        Not a pass: with a police or not-sure press of that drive within PLACE_APART_S,
+        or with a HIGH alert during it (police may really have been there).
+        Returns (passes, near, samples, same):
+        passes: pass id -> {"ids": its seen rows, "alerted": addresses that alerted during it}
+        near: police mark id -> the passes near it
+        samples: the record drives' background samples, which these passes replace
+        same: "nothing there" mark id -> the pass it was pressed on, to count them once"""
+        passes, near, same = {}, {i: set() for i in police}, {}
+        drives = {r[0] for r in c.execute("SELECT DISTINCT drive FROM seen")}
+        samples = {i for i, m in snaps.items() if m["saw"] == "AUTO" and m["drive"] in drives}
+        at = [(i, snaps[i]["lat"], snaps[i]["lon"]) for i in police if snaps[i]["lat"] is not None]
+        if not at or not drives:
+            return passes, near, samples, same
+        grid = _Grid(PLACE_NEAR_M, max(abs(la) for _, la, _ in at))
+        for i, la, lo in at:
+            grid.add(la, lo, i)
+        def presses_near(la, lo):
+            return [i for pla, plo, i in grid.near(la, lo) if dist_m(la, lo, pla, plo) <= PLACE_NEAR_M]
+        # Only the rows around the presses are read, and of those only what makes a pass:
+        # one box per place (its position rounded, the box wider by that and seen_track's
+        # rounding). Very many boxes would make a slow query: then one around them all.
+        boxes = set()
+        for la, lo in {(round(la, 3), round(lo, 3)) for _, la, lo in at}:
+            dla = 0.0015 + PLACE_NEAR_M / 111000.0
+            dlo = 0.0015 + PLACE_NEAR_M / (111000.0 * max(0.05, math.cos(math.radians(la))))
+            boxes.add((la - dla, la + dla, lo - dlo, lo + dlo))
+        if len(boxes) > 200:
+            boxes = {tuple(f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max)))}
+        args = [x for b in boxes for x in b]
+        inside = lambda la, lo: "(" + " OR ".join([f"({la} BETWEEN ? AND ? AND {lo} BETWEEN ? AND ?)"] * len(boxes)) + ")"
+        passed = {r[0] for r in c.execute(f"SELECT DISTINCT drive FROM seen_track WHERE {inside('la', 'lo')}", args)}
+        alerts, looked, press_up = {}, {}, self._press_times(snaps)
+        for a in c.execute(f"SELECT drive, mac, up, dur, tier FROM alerts WHERE tier IN {BEEP_SQL} AND up IS NOT NULL"):
+            alerts.setdefault(a["drive"], []).append(a)
+        for i, m in snaps.items():
+            if (m["saw_effective"] == "NOTHING" and m["saw"] != "AUTO" and m["uptime"] is not None
+                    and m["lat"] is not None and presses_near(m["lat"], m["lon"])):
+                looked.setdefault(m["drive"], []).append((i, m["uptime"]))
+        for drive in sorted(passed & drives):
+            stays = []
+            for r in c.execute(f"SELECT id, mac, start, dur, COALESCE(best_at, start) AS at, lat, lon FROM seen "
+                               f"WHERE drive = ? AND start >= ? AND {inside('lat', 'lon')}", (drive, SINCE_START_S, *args)):
+                by = presses_near(r["lat"], r["lon"])
+                if by:
+                    stays.append((r["at"], r["id"], r["mac"], r["start"], r["start"] + (r["dur"] or 0), by))
+            stays.sort(key=lambda x: x[0])
+            groups = []
+            for x in stays:
+                # A quiet spell while parked there is not a new pass: the devices of the
+                # place are heard right across it.
+                if groups and (x[0] - groups[-1][-1][0] <= ENCOUNTER_GAP_S or len(
+                        {y[2] for y in stays if y[3] <= groups[-1][-1][0] and y[4] >= x[0]}) >= SEEN_PASS_MIN_DEVICES):
+                    groups[-1].append(x)
+                else:
+                    groups.append([x])
+            for g in groups:
+                first, last = g[0][0], g[-1][0]
+                if (len({x[2] for x in g}) < SEEN_PASS_MIN_DEVICES
+                        or any(first - PLACE_APART_S <= u <= last + PLACE_APART_S for u in press_up.get(drive, ()))):
+                    continue
+                during = [a for a in alerts.get(drive, ()) if a["up"] - 15 <= last and a["up"] + (a["dur"] or 0) + 15 >= first]
+                if any(a["tier"] == "HIGH" for a in during):
+                    continue
+                pid = ("pass", drive, first)
+                passes[pid] = {"ids": [x[1] for x in g], "alerted": {a["mac"] for a in during}}
+                for x in g:
+                    for i in x[5]:
+                        near[i].add(pid)
+                for i, u in looked.get(drive, ()):
+                    if first - ENCOUNTER_GAP_S <= u <= last + ENCOUNTER_GAP_S:
+                        same[i] = pid
+        return passes, near, samples, same
+
+    @staticmethod
+    def _heard_on_passes(c, passes, own_devs, keys_of):
+        """What the record's passes heard, for finder() and backtest() alike.
+        keys_of(row) -> the details to count it for. Returns (hits, void): detail ->
+        the passes that heard it, and those that heard it only on a device that may
+        not count against it: one from a police or not-sure press of that drive (the
+        police may still have been there), or one that alerted during the pass. A void
+        pass is neither a hit nor a pass for that detail."""
+        pass_of = {i: pid for pid, p in passes.items() for i in p["ids"]}
+        hits, only = {}, {}
+        for part in _parts(sorted(pass_of)):
+            for r in c.execute("SELECT id, drive, kind, mac, ssid, name, cid, svc, adv, wps, vie, fp, frames, probes, "
+                               f"joined, phone, addr, net, ch, apch, hidden FROM seen WHERE id IN ({_qs(part)})", part):
+                pid = pass_of[r["id"]]
+                mine = (r["drive"], r["mac"]) in own_devs or r["mac"] in passes[pid]["alerted"]
+                for k in keys_of(r):
+                    (only if mine else hits).setdefault(k, set()).add(pid)
+        return hits, {k: v - hits.get(k, set()) for k, v in only.items()}
 
     def _part_of_place(self, c, snaps, police, near, at):
         """The (police mark, address) pairs where that exact device was also heard
@@ -3529,9 +3651,8 @@ class Store:
         # the way back on each, made each drive's return pass the other's "without police")
         own = {(snaps[i]["drive"], mac) for mac, ids in by_snap.items() for i in ids
                if i in snaps and snaps[i]["saw_effective"] in ("POLICE", "UNSURE")}
-        presses = {}
-        for i in police:
-            presses.setdefault(snaps[i]["drive"], []).append(snaps[i]["uptime"] or 0)
+        # the presses a stay must keep away from: police and not-sure alike, as in own
+        presses = self._press_times(snaps)
         stays = {}
         for part in _parts(sorted(macs)):
             for r in c.execute(f"SELECT mac, drive, start, dur, lat, lon FROM seen WHERE lat IS NOT NULL "
@@ -3557,8 +3678,9 @@ class Store:
     def finder(self):
         """Signature finder: every detail logged about the devices in each
         snapshot, counted where you saw police versus everywhere else (other
-        marks and background samples). What turns up at police sightings in
-        several places and rarely otherwise is a candidate signature.
+        marks, background samples, and - for the drives that have one - the
+        full record's own passes past the same places). What turns up at police
+        sightings in several places and rarely otherwise is a candidate signature.
         Counted by place, not by sighting: police often sit at the same spots, and
         what is always there (a house's router beside one) was heard at every one
         of them. A place counts only through a device that was not also heard there
@@ -3573,6 +3695,10 @@ class Store:
             during = {i for i, m in snaps.items() if m["saw"] == "AUTO" and m["type"] == "DURING_ALERT"}
             unsure = {i for i, m in snaps.items() if m["saw_effective"] == "UNSURE"}
             base = set(snaps) - police - during - unsure      # "not sure" is not evidence either way
+            # A background sample near a police / not-sure press of its own drive does not
+            # say "no police": they may be the ones it heard.
+            press_up = self._press_times(snaps)
+            base = {i for i in base if not (snaps[i]["saw"] == "AUTO" and _within(press_up, snaps[i], SEEN_PRESS_GAP_S))}
             # Drives with a full record: their baseline is its 30 s windows instead of
             # their samples. "Nothing there" presses stay: most were made at an alert,
             # which the windows leave out, and they are the best evidence against a
@@ -3583,6 +3709,9 @@ class Store:
             logs_joins = {i for i, m in snaps.items() if "phone_shed=" in (m["header"] or "")}
             place_of = self._police_places(snaps, police)
             near = self._passes_without_police(snaps, police, during | unsure)
+            # The drives with a full record: their passes come from the record itself
+            passes, pass_near, replaced, same = self._record_passes(c, snaps, police)
+            near = {mid: ids - replaced for mid, ids in near.items()}
             local = set().union(*near.values()) if near else set()
             at = {}      # police mark -> the addresses heard there
             feats = {}   # (type, value) -> {"police": set(mark ids), "base": set(mark ids), "ex": [...], "caught": bool}
@@ -3644,6 +3773,16 @@ class Store:
                     if mid in police and len(e["ex"]) < 3:
                         m = snaps[mid]
                         e["ex"].append({"mac": l["mac"], "rssi": l["rssi"], "drive": m["drive"], "mark": m["mark"]})
+            memo = {}
+            def wanted_keys(r):                  # only the details that can be candidates
+                sig = (r["kind"], r["mac"], r["ssid"], r["name"], r["cid"], r["adv"], r["wps"], r["vie"], r["fp"],
+                       r["frames"], r["probes"], r["joined"], r["net"], r["ch"], r["apch"], r["hidden"])
+                if sig not in memo:
+                    if len(memo) >= 20000:
+                        memo.clear()
+                    memo[sig] = [k for k in self._feature_keys(r, True) if k in feats]
+                return memo[sig]
+            pass_hits, pass_void = self._heard_on_passes(c, passes, own_devs, wanted_keys)
             resident = self._part_of_place(c, snaps, police, near, at)
             seen_w, seen_feats = self._seen_baseline(c, seen_drives, snaps, police, unsure, nothing, feats, own_devs)
             # Boards log net= from some version on: router settings are compared among those drives only
@@ -3686,7 +3825,12 @@ class Store:
             # a pass that heard it only on a device from the press of that drive is no pass
             # "without police" for this detail: the police may well still have been there
             by -= e["own_local"] - e["local"]
-            here_of, here_hits = len({enc[i] for i in by}), len({enc[i] for i in by & e["local"]})
+            # The record's passes, with a "nothing there" press made on one counted as that pass
+            k = (typ, val)
+            by_p = set().union(*(pass_near[i] for i in e["police"])) - pass_void.get(k, set())
+            key = lambda i: same.get(i, enc[i])
+            here_hits = len({key(i) for i in by & e["local"]} | (by_p & pass_hits.get(k, set())))
+            here_of = len({key(i) for i in by} | by_p)
             n_pl = len({place_of[i] for i in police if snaps[i]["drive"] in net_drives}) if typ == "Router settings" else n_places
             rate_p = own_places / max(n_pl, 1)
             rate_b = (base_hits + 0.5) / (n_b + 1)
@@ -3808,20 +3952,25 @@ class Store:
             skip = {i for i, m in snaps.items() if m["saw_effective"] == "UNSURE"}
             place_of = self._police_places(snaps, police)
             near = self._passes_without_police(snaps, police, skip)
+            passes, pass_near, replaced, same = self._record_passes(c, snaps, police)
+            near = {mid: ids - replaced for mid, ids in near.items()}
             at = {i: ms for i, ms in heard.items() if i in police}
             resident = self._part_of_place(c, snaps, police, near, at)
+            # As in finder(): a device heard at a police (or not-sure) press is not "here
+            # without police" when the same drive hears it again, unless you looked.
+            own_devs = {(snaps[i]["drive"], m) for i, ms in heard.items() if i in police or i in skip for m in ms}
+            pass_hits, pass_void = self._heard_on_passes(c, passes, own_devs, lambda r: (1,) if hit(r, True) else ())
         enc = encounters(snaps.values())
         by = set().union(*(near[i] for i in at)) if at else set()
-        # As in finder(): a device heard at a police (or not-sure) press is not "here
-        # without police" when the same drive hears it again, unless you looked.
-        own_devs = {(snaps[i]["drive"], m) for i, ms in heard.items() if i in police or i in skip for m in ms}
         here = {i for i in by if i in best and (snaps[i]["saw_effective"] == "NOTHING" or any(
             (snaps[i]["drive"], m) not in own_devs for m in heard[i]))}
+        by_p = (set().union(*(pass_near[i] for i in at)) if at else set()) - pass_void.get(1, set())
+        key = lambda i: same.get(i, enc[i])
         places = {"of": len(set(place_of.values())), "matched": len({place_of[i] for i in at}),
                   "own": self._own_places({(i, m) for i, ms in at.items() for m in ms} - resident, place_of, snaps),
                   # (a pass that heard it only on such a device is not counted as a pass at all)
-                  "here": len({enc[i] for i in here}),
-                  "here_of": len({enc[i] for i in by if i in here or i not in best})}
+                  "here": len({key(i) for i in here} | (by_p & pass_hits.get(1, set()))),
+                  "here_of": len({key(i) for i in by if i in here or i not in best} | by_p)}
         groups = {}
         for i, m in snaps.items():
             if m["saw"] != "AUTO" and m["saw_effective"] in ("POLICE", "NOTHING"):

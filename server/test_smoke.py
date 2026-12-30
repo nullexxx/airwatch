@@ -1984,6 +1984,203 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     del os.environ["AIRWATCH_DB"]
 print("place: a router that is always there is not a candidate; a parked cruiser is, also when passed again on the way back, "
       "on one drive or on two at the same spot")
+
+# The finder's "passes without police" from the full record, and the exclusions around
+# presses: a sample near a police press of its own drive says nothing either way, and a
+# drive with a full record is counted by its own passes, not by its 3-minute samples.
+def _fr_mark(drv, mk, saw, up, lat, lines):
+    return (f"#MARK drive={drv} mark={mk} saw={saw} type=NO_ALERT uptime={up}s heard={len(lines)} obs_dropped=0 "
+            f"time=2026-12-01T15:00:00Z lat={lat:.5f} lon=-77.50000 mph=30 alerting=NONE\n" + "".join(lines))
+
+def _fr_sample(drv, n, up, lat, lines):
+    return (f"#SAMPLE drive={drv} n={n} type=NO_ALERT uptime={up}s heard={len(lines)} "
+            f"time=2026-12-01T15:00:00Z lat={lat:.5f} lon=-77.50000 mph=30 alerting=NONE\n" + "".join(lines))
+
+def _fr_seen(drv, stays):
+    return (f"#SEEN drive={drv} n=1 uptime=9000s lines={len(stays)} total={len(stays)} lost=0\n" + "".join(stays))
+
+def _fr_stay(mac, ssid, start, dur=20, lat=37.50000, best_at=None):
+    return (f"WIFI {mac} frames=B ch=6 rssi=-70 secs=5 start={start}s dur={dur}s best_at={start if best_at is None else best_at}s "
+            f'ssid="{ssid}" at={lat:.5f},-77.50000 mph=30\n')
+
+def _fr_line(mac, ssid):
+    return f'WIFI {mac} frames=B ch=6 rssi=-60 secs=8 ago=500ms first=9000ms ssid="{ssid}"\n'
+
+def _fr_store(d, name, files):
+    os.environ["AIRWATCH_DB"] = os.path.join(d, name)
+    day = os.path.join(d, "2026-12-01")
+    os.makedirs(day, exist_ok=True)
+    for i, (kind, text) in enumerate(files):
+        with open(os.path.join(day, f"{i:06d}_{kind}.log"), "w") as f:
+            f.write(text)
+    st = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    st.ingest_all()
+    return st
+
+def _fr_cand(st, ssid):
+    return next(c for c in st.finder()["candidates"] if c["type"] == "Network name" and c["value"] == ssid)
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A background sample near a police (or not-sure) press of its own drive is not
+    # "everywhere else" either: the officers may simply have gone before it. 400 s on,
+    # it counts (a drive without a full record; 200 s after, 200 s before, and near the
+    # not-sure press: none of them count).
+    _st = _fr_store(d, "fr1.db", [
+        ("marks", _fr_mark(800, 1, "POLICE", 600, 37.5, [_fr_line("00:30:44:80:00:01", "PressNet")])
+                 + "#NOTE drive=801 mark=1 saw=UNSURE at=2026-12-01T15:10:00\n"
+                 + _fr_mark(801, 1, "POLICE", 600, 37.6, [_fr_line("00:30:44:80:00:02", "PressNet")])),
+        ("samples", _fr_sample(800, 1, 400, 37.6, [_fr_line("00:30:44:80:00:03", "PressNet")])
+                    + _fr_sample(800, 2, 800, 37.6, [_fr_line("00:30:44:80:00:04", "PressNet")])
+                    + _fr_sample(800, 3, 1000, 37.6, [_fr_line("00:30:44:80:00:05", "PressNet")])
+                    + _fr_sample(801, 1, 800, 37.7, [_fr_line("00:30:44:80:00:06", "PressNet")])),
+    ])
+    assert _fr_cand(_st, "PressNet")["base_hits"] == 1, _fr_cand(_st, "PressNet")
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # The same cruiser at the same spot two days running: day 1's press hears it, day
+    # 2's does not, but a sample 60 s after day 2's press does. That sample is no pass
+    # for day 1's press (day 2's press is 60 s away on its drive), so the cruiser is
+    # not part of the place and day 1's sighting still counts - in the finder and in
+    # the backtester alike.
+    _cr = ("00:30:44:81:00:01", "CruiserDay")
+    _st = _fr_store(d, "fr2.db", [
+        ("marks", _fr_mark(900, 1, "POLICE", 600, 37.5, [_fr_line(*_cr)])
+                 + _fr_mark(901, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:81:00:09", "OtherNet")])),
+        ("samples", _fr_sample(901, 1, 960, 37.5, [_fr_line(*_cr)])),
+    ])
+    _c = _fr_cand(_st, "CruiserDay")
+    assert (_c["own_places"], _c["here_hits"], _c["here_of"]) == (1, 0, 0), _c
+    assert _st.backtest("Network name", "CruiserDay")["places"] == {"of": 1, "matched": 1, "own": 1, "here": 0, "here_of": 0}
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A drive with a full record passes the police spot with no press of its own: the
+    # record's pass is "heard there without police", and the finder and the backtester
+    # count the same one.
+    _st = _fr_store(d, "fr3.db", [
+        ("marks", _fr_mark(911, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:82:00:00", "PassSpot")])),
+        ("seen", _fr_seen(910, [_fr_stay("00:30:44:82:00:00" if i == 0 else f"00:30:44:82:00:0{i}",
+                                         "PassSpot" if i == 0 else "FillerA", 5000 + 30 * i) for i in range(5)])),
+    ])
+    _c = _fr_cand(_st, "PassSpot")
+    assert (_c["here_hits"], _c["here_of"]) == (1, 1), _c
+    _bt = _st.backtest("Network name", "PassSpot")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (1, 1), _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A 20-minute stop at the spot is one pass; a sample inside a record pass adds
+    # nothing (the pass is counted from the record, not twice); two separate passes
+    # 30 minutes apart on one drive are two.
+    _stop = [_fr_stay(f"00:30:44:83:00:0{i % 5}", "StopSpot" if i % 5 == 0 else "FillerB", 5000 + 60 * i) for i in range(21)]
+    _again = [_fr_stay(f"00:30:44:83:00:0{i}", "StopSpot" if i == 0 else "FillerB", 8000 + 30 * i) for i in range(5)]
+    _st = _fr_store(d, "fr4.db", [
+        ("marks", _fr_mark(921, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:83:00:00", "StopSpot")])),
+        ("samples", _fr_sample(920, 1, 5600, 37.5, [_fr_line("00:30:44:83:00:00", "StopSpot")])),
+        ("seen", _fr_seen(920, _stop + _again)),
+    ])
+    _c = _fr_cand(_st, "StopSpot")
+    assert (_c["here_hits"], _c["here_of"]) == (2, 2), _c
+    assert _st.backtest("Network name", "StopSpot")["places"]["here"] == 2
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A pass with a police press of its own drive within 10 minutes is not "without
+    # police": the record's pass is left out, and with a full record the sample is no
+    # longer counted either (it used to be: 1000 s from the press, near the spot, and
+    # a different device heard it, so the own-device rule alone would not drop it).
+    _st = _fr_store(d, "fr5.db", [
+        ("marks", _fr_mark(930, 1, "POLICE", 5500, 37.5, [_fr_line("00:30:44:84:00:00", "PressApart")])),
+        ("samples", _fr_sample(930, 1, 6500, 37.5, [_fr_line("00:30:44:84:00:05", "PressApart")])),
+        ("seen", _fr_seen(930, [_fr_stay("00:30:44:84:00:00" if i == 0 else f"00:30:44:84:00:0{i}",
+                                         "PressApart" if i == 0 else "FillerC", 5000 + 30 * i) for i in range(5)])),
+    ])
+    _c = _fr_cand(_st, "PressApart")
+    assert (_c["here_hits"], _c["here_of"]) == (0, 0), _c
+    assert _st.backtest("Network name", "PressApart")["places"]["here_of"] == 0
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A device that alerted during a pass does not count against its own details: the
+    # pass is dropped for those alone (neither a hit nor a pass), the other devices of
+    # a LOW-alerting pass count, and a HIGH alert drops the whole pass: police may
+    # really have been there.
+    _st = _fr_store(d, "fr6.db", [
+        ("marks", _fr_mark(941, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:85:00:01", "LowDev"),
+                                                         _fr_line("00:30:44:85:00:02", "MidDev"),
+                                                         _fr_line("00:30:44:86:00:01", "HighDev")])),
+        ("alerts", 'A drive=940 up=5050 time=2026-12-01T15:00:00Z tier=LOW src=WIFI mac=00:30:44:85:00:01 best=-60 ch=6 '
+                   'dur=30 seen=5 label="x" why=[PRF_LO|]\n'
+                   'A drive=942 up=5060 time=2026-12-01T15:00:00Z tier=HIGH src=WIFI mac=00:30:44:86:00:01 best=-60 ch=6 '
+                   'dur=20 seen=5 label="y" why=[PRF_LO|]\n'),
+        ("samples", _fr_sample(940, 1, 5600, 37.5, [_fr_line("00:30:44:85:00:01", "LowDev")])
+                    + _fr_sample(942, 1, 5600, 37.5, [_fr_line("00:30:44:86:00:01", "HighDev")])),
+        ("seen", _fr_seen(940, [_fr_stay("00:30:44:85:00:01", "LowDev", 5000), _fr_stay("00:30:44:85:00:02", "MidDev", 5030),
+                                _fr_stay("00:30:44:85:00:03", "FillerD", 5060), _fr_stay("00:30:44:85:00:04", "FillerD", 5090),
+                                _fr_stay("00:30:44:85:00:05", "FillerD", 5120)])
+                 + _fr_seen(942, [_fr_stay("00:30:44:86:00:01", "HighDev", 5000), _fr_stay("00:30:44:86:00:02", "FillerD", 5030),
+                                  _fr_stay("00:30:44:86:00:03", "FillerD", 5060), _fr_stay("00:30:44:86:00:04", "FillerD", 5090),
+                                  _fr_stay("00:30:44:86:00:05", "FillerD", 5120)])),
+    ])
+    _c = {c["value"]: c for c in _st.finder()["candidates"] if c["type"] == "Network name"}
+    assert (_c["LowDev"]["here_hits"], _c["LowDev"]["here_of"]) == (0, 0), _c["LowDev"]
+    # MidDev: the HIGH pass is gone whole - no opportunity for any of its details
+    # (counting it there would make MidDev's here_of 2 instead of 1).
+    assert (_c["MidDev"]["here_hits"], _c["MidDev"]["here_of"]) == (1, 1), _c["MidDev"]
+    assert (_c["HighDev"]["here_hits"], _c["HighDev"]["here_of"]) == (0, 1), _c["HighDev"]
+    _bt = _st.backtest("Network name", "MidDev")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (1, 1), _bt
+    assert _st.backtest("Network name", "LowDev")["places"]["here"] == 0
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # "Nothing there" presses inside a record pass are that same pass, counted once
+    # (two of them here, too far apart to be one encounter). What was heard at one counts
+    # even on a device from a police press of that drive: there you looked. One pressed
+    # 5 minutes after the pass is a pass of its own.
+    _ret = ("00:30:44:87:00:01", "ReturnNet")
+    _st = _fr_store(d, "fr7.db", [
+        ("marks", _fr_mark(950, 1, "POLICE", 2000, 37.5, [_fr_line(*_ret)])
+                 + _fr_mark(950, 2, "NOTHING", 5010, 37.5, [_fr_line(*_ret)])
+                 + _fr_mark(950, 3, "NOTHING", 5290, 37.5, [])
+                 + _fr_mark(950, 4, "NOTHING", 5700, 37.5, [])),
+        ("seen", _fr_seen(950, [_fr_stay(*_ret, 1990), _fr_stay(*_ret, 5000)]
+                          + [_fr_stay(f"00:30:44:87:01:0{i}", "FillerE", 5000 + 60 * i) for i in range(6)])),
+    ])
+    _c = _fr_cand(_st, "ReturnNet")
+    assert (_c["here_hits"], _c["here_of"]) == (1, 2), _c
+    _bt = _st.backtest("Network name", "ReturnNet")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (1, 2), _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # Something in the car (earbuds, a watch) is one stay of many minutes, with its best
+    # moment by chance at the spot. The pass is still the minute spent there: the police
+    # press and the HIGH alert 11 minutes before it, and the second pass 13 minutes on,
+    # are not part of it.
+    _car = _fr_stay("00:30:44:88:00:0F", "InTheCar", 4200, dur=1900, best_at=5030)
+    _two = [_fr_stay(f"00:30:44:88:0{n}:0{i}", "CarSpot" if i == 0 else "FillerF", t + 10 * i)
+            for n, t in enumerate((5000, 5800)) for i in range(5)]
+    _st = _fr_store(d, "fr8.db", [
+        ("marks", _fr_mark(960, 1, "POLICE", 4300, 37.6, [])
+                 + _fr_mark(961, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:88:00:00", "CarSpot")])),
+        ("alerts", 'A drive=960 up=4310 time=2026-12-01T15:00:00Z tier=HIGH src=WIFI mac=00:30:44:89:00:01 best=-60 ch=6 '
+                   'dur=20 seen=5 label="y" why=[PRF_LO|]\n'),
+        ("seen", _fr_seen(960, [_car] + _two)),
+    ])
+    _c = _fr_cand(_st, "CarSpot")
+    assert (_c["here_hits"], _c["here_of"]) == (2, 2), _c
+    _bt = _st.backtest("Network name", "CarSpot")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (2, 2), _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # Parked there with nothing new to hear for 12 minutes: still one pass, the place's
+    # routers were heard right across it. And three devices are too few to be a pass.
+    _st = _fr_store(d, "fr9.db", [
+        ("marks", _fr_mark(971, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8A:00:00", "ParkSpot")])),
+        ("seen", _fr_seen(970, [_fr_stay(f"00:30:44:8A:00:0{i}", "ParkSpot" if i == 0 else "FillerG", 5000 + 5 * i, dur=900)
+                                for i in range(5)] + [_fr_stay("00:30:44:8A:00:07", "FillerG", 5750)])
+                 + _fr_seen(972, [_fr_stay(f"00:30:44:8A:00:0{i}", "ParkSpot", 5000 + 5 * i) for i in range(3)])),
+    ])
+    _c = _fr_cand(_st, "ParkSpot")
+    assert (_c["here_hits"], _c["here_of"]) == (1, 1), _c
+    del os.environ["AIRWATCH_DB"]
+print("finder's passes from the full record: one pass however long the stop, none near its own drive's press, "
+      "an alerting device dropped for its own details, a HIGH alert dropping the pass, 'nothing there' presses inside it, devices in the car not stretching it")
 _V = "00:0A:0B:11:22:33"
 def _ws_press(n, mac, label, ssid, why, kind="ALERT"):
     return (f'#MARK drive={n} mark=1 saw=POLICE type=DURING_ALERT uptime=305s heard=0 lat=37.50010 lon=-77.50000 mph=60 '

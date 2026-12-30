@@ -298,10 +298,13 @@ stays on the board).
   lists every one of them (with a filter), and the Drives tab can search all
   drives for an address, a maker's first bytes (`00:30:44`) or a name.
 - The signature finder counts "everywhere else" in 30-second stretches of the
-  full record (leaving out 5 minutes either side of a police press and any
-  alert), so a candidate's false-alarm rate comes from whole drives, not one
-  sample every 3 minutes. Your "nothing there" presses count on their own, and
-  one weighs as much as a police sighting.
+  full record (leaving out 5 minutes either side of a police or not-sure press
+  and any alert), so a candidate's false-alarm rate comes from whole drives, not
+  one sample every 3 minutes. Your "nothing there" presses count on their own,
+  and one weighs as much as a police sighting.
+- Drives past a place where you saw police come from the full record too: each
+  pass counts once, however long you stopped. One within 10 minutes of a police
+  or not-sure press, or with a POLICE alert, does not count as "without police".
 - The police sightings are ranked with it: something heard only at that same
   spot on other drives is a house or a parked car, and ranks lower. Something
   heard in other places too moves: it is marked as a lead, never ranked lower

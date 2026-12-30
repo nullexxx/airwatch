@@ -3245,14 +3245,15 @@ static bool ieWalkExact(const uint8_t* ies, size_t len) {
   return offset == len;
 }
 
-static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len, bool mayTrimFcs) {
+// whole: the capture reaches the end of the frame's elements. fcsAtEnd: the FCS follows them.
+static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len, bool whole, bool fcsAtEnd) {
   // The capture ends with the frame's 4-byte checksum (FCS; ESP-IDF counts it
   // in sig_len). Since core 3.3.13 those bytes often start 00 00, which read as
   // one more, empty network-name element: every such beacon was flagged
   // hidden=yes and its fp= changed (drive 191). Leave them out whenever the
   // elements end exactly before them.
   // Only when the capture is the whole frame: cut short, it has no FCS at its end.
-  if (mayTrimFcs && len >= 4 && ieWalkExact(ies, len - 4)) len -= 4;
+  if (whole && fcsAtEnd && len >= 4 && ieWalkExact(ies, len - 4)) len -= 4;
   size_t offset = 0;
   uint32_t fp = 2166136261UL;
   bool fpAny = false;
@@ -3346,13 +3347,13 @@ static void obsExtractIeDetail(Observation& o, const uint8_t* ies, size_t len, b
     dst[used + n] = '\0';
   }
   if (fpAny) o.fp = fp ? fp : 1;
-  // mayTrimFcs = the capture is the whole frame (and len is without its FCS now)
-  if (o.kind & (OBS_BEACON | OBS_PROBE_RESP)) o.net = netCfgParse(ies, len, mayTrimFcs);
+  // (len is without the FCS now)
+  if (o.kind & (OBS_BEACON | OBS_PROBE_RESP)) o.net = netCfgParse(ies, len, whole);
 }
 
 static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t ssidLen,
                              const uint8_t* ies = nullptr, size_t iesLen = 0,
-                             ObsThrottle* throttle = nullptr, bool iesWhole = true) {
+                             ObsThrottle* throttle = nullptr, bool iesWhole = true, bool fcsAtEnd = true) {
 #if ENABLE_MARK_LOG
   if (isGroupMac(h.addr2)) return;
   // Salt: beacons separately from data, and each different searched-for or
@@ -3380,7 +3381,7 @@ static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t s
   o.channel = h.channel;
   if (ssid && ssidLen > 0) sanitizeText(o.text, sizeof(o.text), ssid, ssidLen);
   o.joined = joinReq && o.text[0];
-  if (ies && iesLen > 0) obsExtractIeDetail(o, ies, iesLen, iesWhole);
+  if (ies && iesLen > 0) obsExtractIeDetail(o, ies, iesLen, iesWhole, fcsAtEnd);
 
   // Who it was talking to: the receiver if that is one device, otherwise the
   // network (BSSID) the frame belongs to.
@@ -3392,7 +3393,7 @@ static void observeWifiFrame(const HeaderEvent& h, const uint8_t* ssid, size_t s
 
   if (xQueueSend(obsQueue, &o, 0) != pdTRUE) bump(obsDrops);
 #else
-  (void)h; (void)ssid; (void)ssidLen; (void)ies; (void)iesLen; (void)throttle; (void)iesWhole;
+  (void)h; (void)ssid; (void)ssidLen; (void)ies; (void)iesLen; (void)throttle; (void)iesWhole; (void)fcsAtEnd;
 #endif
 }
 
@@ -5075,12 +5076,10 @@ static void recordIeStatistics(uint8_t subtype, size_t avail, const IeParseResul
 // two callers never share state: each has its own event buffer and throttle,
 // and only this board's own frames feed the sniffer watchdog and the home
 // network detection (the 5 GHz board's channels are not ones this one joins).
-// fcsAtEnd: the capture's last 4 bytes are the frame's FCS. The local radio's
-// sig_len always includes it; a frame forwarded by the 5 GHz board only when its
-// bytes arrive whole (see linkHandle) - the helper's driver can keep a complete
-// frame without the FCS, or cut one short, and neither ends in an FCS.
+// end: how the bytes end (linkFrameEnd). This board's own radio always gives the
+// whole frame with its FCS; the 5 GHz board's may lack the FCS, or be cut short.
 static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuous_pkt_type_t type,
-                        int8_t rssi, uint8_t channel, bool fromLink, bool fcsAtEnd = true) {
+                        int8_t rssi, uint8_t channel, bool fromLink, LinkFrameEnd end = LINK_END_FCS) {
   // Proof of life for the sniffer watchdog, counted before any filter: a frame
   // this board's own radio heard means the sniffer lives, even if the RSSI
   // floor below drops it (a raised floor must not read as a dead sniffer and
@@ -5146,12 +5145,9 @@ static void wifiCapture(const uint8_t* payload, uint16_t sigLen, wifi_promiscuou
       IeParseResult parsed{};
       parseRawIEsSingle(payload + offset, capLen, parsed);
 
-      // iesWhole: the element copy reaches the frame's end AND the frame's last
-      // bytes are its FCS. A forwarded frame whose bytes stop short of its sigLen
-      // (driver-kept only, or cut) has no FCS at its end: trimming one eats a
-      // real element and logs the security from what is missing.
       observeWifiFrame(header, reinterpret_cast<const uint8_t*>(parsed.ssid), parsed.ssidLen,
-                       payload + offset, capLen, throttle, capLen == avail && fcsAtEnd);
+                       payload + offset, capLen, throttle, capLen == avail && end != LINK_END_CUT,
+                       end == LINK_END_FCS);
 
 #if HOME_SYNC
       // Is this my home network's beacon? (exact name, optional router address)
@@ -6191,13 +6187,9 @@ static void linkHandle(LinkPeer& peer, const LinkParser& p) {
         LinkWifiHdr h;
         memcpy(&h, d, sizeof(h));
         const size_t got = n - sizeof(h);
-        // The bytes end with the frame's FCS only when the whole frame arrived:
-        // sigLen is the frame's true length (with FCS), so anything shorter had
-        // its FCS dropped by the helper's driver or was cut on the way. An older
-        // board that left sigLen 0 is assumed to send whole frames, as before.
-        const bool fcsAtEnd = h.sigLen == 0 || got == h.sigLen;
         wifiCapture(d + sizeof(h), static_cast<uint16_t>(got),
-                    h.pktType == 2 ? WIFI_PKT_DATA : WIFI_PKT_MGMT, h.rssi, h.channel, true, fcsAtEnd);
+                    h.pktType == 2 ? WIFI_PKT_DATA : WIFI_PKT_MGMT, h.rssi, h.channel, true,
+                    linkFrameEnd(got, h.sigLen));
       }
       break;
     case LINK_UPD_REPLY:

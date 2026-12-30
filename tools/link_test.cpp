@@ -252,6 +252,19 @@ static int trial() {
   return 0;
 }
 
+// How a frame from the 5 GHz board ends: with its FCS, complete without it
+// (the driver's own count leaves it out), or cut short. The last two were once
+// taken for one another, which lost an open network's settings in the logs.
+static int frameEnds() {
+  const struct { size_t got; uint16_t sig; LinkFrameEnd want; } cases[] = {
+    {300, 300, LINK_END_FCS}, {296, 300, LINK_END_NO_FCS}, {295, 300, LINK_END_CUT}, {297, 300, LINK_END_CUT},
+    {299, 300, LINK_END_CUT}, {64, 300, LINK_END_CUT}, {24, 28, LINK_END_NO_FCS}, {300, 0, LINK_END_FCS}};
+  for (const auto& c : cases)
+    if (linkFrameEnd(c.got, c.sig) != c.want) { printf("linkFrameEnd(%zu, %u) wrong\n", c.got, c.sig); return 1; }
+  printf("frame ends: with the FCS, complete without it, and cut short told apart\n");
+  return 0;
+}
+
 int main() {
   srand(3);
   static uint8_t b[1300];
@@ -273,5 +286,5 @@ int main() {
     return 1;
   }
   printf("Bluetooth board: stands in only while up, listening and hearing\n");
-  return run(0) | run(1) | cutOff() | answers() | trial() | advertTypes();
+  return run(0) | run(1) | cutOff() | answers() | trial() | advertTypes() | frameEnds();
 }

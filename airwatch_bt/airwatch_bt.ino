@@ -250,12 +250,9 @@ static int onActiveReport(struct ble_gap_event* event, void*) {
       part.len = 0;
     }
     partAdd(r.data, r.length_data);
-    portEXIT_CRITICAL(&partMux);
-    return 0;
-  }
-  sendCut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
-  if (same) {
+  } else if (same) {                                      // its last piece
     partAdd(r.data, r.length_data);
+    sendCut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
     memcpy(sBuf, part.data, part.len);
     memcpy(sAddr, part.addr, 6);
     sType = part.addrType; sFlags = part.flags; sRssi = part.rssi; sLen = part.len;
@@ -264,6 +261,7 @@ static int onActiveReport(struct ble_gap_event* event, void*) {
   } else {
     memcpy(sAddr, r.addr.val, 6);
     sType = r.addr.type; sFlags = flags; sRssi = r.rssi; sLen = r.length_data;
+    sendCut = r.data_status == BLE_GAP_EXT_ADV_DATA_STATUS_TRUNCATED;
     send = true;
   }
   portEXIT_CRITICAL(&partMux);

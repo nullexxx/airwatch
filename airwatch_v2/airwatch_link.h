@@ -177,13 +177,22 @@ struct __attribute__((packed)) LinkWifiHdr {
   uint8_t  pktType;          // 0 management, 2 data (read from the frame itself)
   uint8_t  reserved;
   uint16_t sigLen;           // the frame's length as received (with the 4-byte FCS)
-  // then min(sigLen, what fits) bytes of the frame. sigLen is how the main board
-  // knows whether the bytes end in an FCS: when fewer arrive than sigLen they do
-  // not (the helper's driver kept only part of the frame - dump_len leaves the
-  // FCS out - or the frame was cut at the cap), and trimming would eat a real
-  // element. The count arrived cannot show wholeness alone: a complete frame
-  // whose FCS was dropped is 4 bytes short too.
+  // then min(sigLen, what fits) bytes of the frame: linkFrameEnd() tells how they end
 };
+
+// How the bytes of a forwarded frame end. Two separate questions: is there an
+// FCS to leave out, and is the frame complete (only then does an element that is
+// not there mean anything: no RSN = open). The 5 GHz board's driver counts what
+// it kept without the FCS (dump_len), so a complete frame can be 4 bytes short.
+enum LinkFrameEnd : uint8_t {
+  LINK_END_FCS,              // complete, its FCS last
+  LINK_END_NO_FCS,           // complete, without its FCS
+  LINK_END_CUT,              // the end of the frame is missing
+};
+inline LinkFrameEnd linkFrameEnd(size_t got, uint16_t sigLen) {
+  if (got >= sigLen) return LINK_END_FCS;        // (sigLen 0: not given, taken as whole)
+  return got + 4 == sigLen ? LINK_END_NO_FCS : LINK_END_CUT;
+}
 
 // LinkConfig.flags (a board that does not know a bit ignores it)
 constexpr uint8_t LINK_CFG_BT_CODED = 1;   // Bluetooth long range (Coded PHY) on

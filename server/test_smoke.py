@@ -2395,6 +2395,306 @@ for _case, _files, _forget, _want in (
 print("wrongly silenced: unheard passes count, a router that came along, a confirmed patrol car, a Fire/EMS router, "
       "a patrol car's two radios, movers past the page's 300; and each of these asked of the router, not of one address "
       "(a radio that came along, is kept, led or was heard at a police press, is a fleet's or forgotten)")
+# Known-unit movement: from=/to= are where the CAR was first and last heard (the
+# firmware's noteDeviceTrail writes gps.lat/gps.lon), not where the device was,
+# so they are device positions only two miles or more from the at=. A device
+# fixed() calls stationary is never a unit. A laptop that covered 2.2 km in five
+# minutes on one drive is still one.
+_UL, _UR, _UG = "00:30:44:AA:00:21", "00:30:44:AA:00:22", "00:30:44:AA:00:23"
+_lap = "".join(_ws_alert(1, _UL, lat=37.5 + i * 0.00495, label="Govt laptop", ssid="", why="PRF_LO")
+               .replace(" up=300 ", f" up={300 + 60 * i} ").replace("T15:00:00Z", f"T15:0{i}:00Z")
+               for i in range(5))                      # five alerts, five minutes, 2.2 km apart
+_road = (_ws_alert(1, _UR, label="Cradlepoint GW", ssid="", why="PRF_LO",
+                   extra=" from=37.50000,-77.50000 to=37.52000,-77.50000 moved=2224")
+         + _ws_alert(2, _UR, label="Cradlepoint GW", ssid="", why="PRF_LO"))
+_far = (_ws_alert(1, _UG, label="Cradlepoint GW", ssid="", why="PRF_LO",
+                  extra=" from=37.50000,-77.50000 to=37.53500,-77.50000 moved=3892")
+        + "".join(_ws_alert(n, _UG, label="Cradlepoint GW", ssid="", why="PRF_LO") for n in (2, 3, 4)))
+for _case, _files, _want in (
+        ("a laptop that covered 2.2 km in five minutes on one drive",
+         [("marks", _ws_press(1, _UL, "Govt laptop", "", "PRF_LO")), ("alerts", _lap)], [_UL]),
+        ("a roadside router the car drove 2.2 km past, heard at the same spot",
+         [("marks", _ws_press(1, _UR, "Cradlepoint GW", "", "PRF_LO")), ("alerts", _road)], []),
+        # the same router on four drives it never left: fixed() calls it stationary,
+        # so the one alert heard from two miles away does not make it a unit
+        ("... the same router, stationary on four drives, heard from two miles away once",
+         [("marks", _ws_press(1, _UG, "Cradlepoint GW", "", "PRF_LO")), ("alerts", _far)], [])):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8c.db")
+        _st = _ws_store(d, _files)
+        _ku = _st.known_units()
+        assert [u["mac"] for u in _ku] == _want, (_case, _ku)
+        assert all(u["one_press"] and u["confirmed"] == 1 and u["against"] == 0 for u in _ku), (_case, _ku)
+        if _want:                                       # the one that is a unit moved on its own at=
+            assert _ku[0]["span_m"] >= 1609 and _ku[0]["drives"] == [1], (_case, _ku[0])
+        del os.environ["AIRWATCH_DB"]
+print("known units move: judged by where the device itself was heard (at=), not by where the car was; "
+      "from=/to= count only two miles from the at=; a fixed() stationary router is never a unit")
+# Two presses are one sighting unless more than 600 s apart: two drives a half-minute
+# apart in clock time are one police sighting seen by two cars, not two; undated
+# presses on different drives are never two; on one drive they are two only when
+# their uptimes are more than 600 s apart. (The old rule counted every encounter on
+# its own drive: the same press in two cars' logs, or a board with no clock, made
+# "2+ sightings" of one.)
+_S2 = "00:30:44:AA:00:31"
+def _s2_press(drive, up, when):
+    t = f' time={when}' if when else ""
+    return (f'#MARK drive={drive} mark=1 saw=POLICE type=DURING_ALERT uptime={up}s heard=1 lat=37.50010 lon=-77.50000 '
+            f'mph=60{t} alerting=LOW\n'
+            f'ALERT {_S2} tier=LOW src=WIFI rssi=-60 ch=6 ago=100ms seen=9 in_range_for=5s beeped=yes label="Cradlepoint GW" '
+            f'ssid="" best=-60 at=37.50000,-77.50000 mph=60 why=[SSID_LO|]\n')
+_s2_far = (_ws_alert(1, _S2, lat=37.5, ssid="")                                   # 2.2 km apart: it moves
+           + _ws_alert(1000001, _S2, lat=37.52, ssid="").replace("2026-12-1000001T15:00:00Z", "2026-12-01T15:00:35Z"))
+_s2_here = (_ws_alert(1, _S2, lat=37.5, ssid="")
+            + _ws_alert(1, _S2, lat=37.52, ssid="").replace(" up=300 ", " up=301 "))
+for _case, _files, _want in (
+        ("two cars a half-minute apart: one sighting in two cars, not two",
+         [("marks", _s2_press(1, 305, "2026-12-01T15:00:05Z") + _s2_press(1000001, 305, "2026-12-01T15:00:35Z")),
+          ("alerts", _s2_far)], []),
+        ("a quarter of an hour apart on two drives: two sightings",
+         [("marks", _s2_press(1, 305, "2026-12-01T15:00:05Z") + _s2_press(1000001, 305, "2026-12-01T15:15:05Z")),
+          ("alerts", _s2_far)], [_S2]),
+        ("undated presses on two drives: never two sightings",
+         [("marks", _s2_press(1, 305, None) + _s2_press(1000001, 905, None)), ("alerts", _s2_far)], []),
+        ("undated presses on one drive 150 s apart in uptime: one sighting",
+         [("marks", _s2_press(1, 305, None) + _s2_press(1, 455, None)), ("alerts", _s2_here)], []),
+        ("undated presses on one drive 700 s apart in uptime: two sightings",
+         [("marks", _s2_press(1, 305, None) + _s2_press(1, 1005, None)), ("alerts", _s2_here)], [_S2])):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8d.db")
+        _st = _ws_store(d, _files)
+        _ku = _st.known_units()
+        assert [u["mac"] for u in _ku] == _want, (_case, _ku)
+        if _want:
+            assert _ku[0]["confirmed"] == 2 and not _ku[0]["one_press"], (_case, _ku[0])
+            assert _ku[0]["why"] == "alerted at 2+ police sightings", (_case, _ku[0])
+        del os.environ["AIRWATCH_DB"]
+print("known units sightings: two presses are one sighting unless more than 600 s apart - clock time across both "
+      "cars, uptime on one drive when there is no clock time; undated presses on different drives are never two")
+# Police spots' days: a mark with no clock time of its own counts as the day its
+# drive counts as (drive_when); a mark whose drive has no clock anywhere counts
+# as no day at all. It used to be its own day, "drive N": three time-less
+# presses on three drives at one spot were three days and made a police spot.
+def _s3_mark(drive, mark, when):
+    t = f' time={when}' if when else ""
+    return (f'#MARK drive={drive} mark={mark} saw=POLICE type=DURING_ALERT uptime=300s heard=0 '
+            f'lat=37.50000 lon=-77.50000 mph=20{t} alerting=LOW lead="Cradlepoint GW"\n')
+for _case, _marks, _want in (
+        ("three time-less presses on three drives at one spot: one day, no spot",
+         "".join(_s3_mark(n, 1, None) for n in (1, 2, 3)), []),
+        ("an undated press counts as its drive's day: three days, a spot",
+         (_s3_mark(1, 1, "2026-12-03T15:00:00Z") + _s3_mark(2, 1, "2026-12-05T15:00:00Z")
+          + _s3_mark(2, 2, None) + _s3_mark(3, 1, "2026-12-07T15:00:00Z")),
+         ["2026-12-03", "2026-12-05", "2026-12-07"]),
+        ("a press on a drive with no clock anywhere is no day: two days, no spot",
+         _s3_mark(1, 1, "2026-12-03T15:00:00Z") + _s3_mark(2, 1, "2026-12-04T15:00:00Z") + _s3_mark(900000001, 1, None),
+         [])):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8e.db")
+        _st = _ws_store(d, [("marks", _marks)])
+        _sp = _st.police_spots()
+        if _want:
+            assert len(_sp) == 1 and _sp[0]["days"] == _want and _sp[0]["presses"] == 4, (_case, _sp)
+        else:
+            assert _sp == [], (_case, _sp)
+        del os.environ["AIRWATCH_DB"]
+print("police spots' days: an undated press counts as its drive's day, a drive with no clock anywhere is no day "
+      "(it used to be its own, 'drive N', and three time-less presses on three drives made a police spot)")
+# What a delete moved out stays out: the board never heard of the delete, and when it
+# sends a drive again the deleted records come back with it. One of those is the same
+# record again, not a new one - a mark by (drive, mark, uptime), a note by
+# (drive, mark, saw, text) - while a different mark with the same number is kept. A
+# note that already arrived is not a new one either: its copy in a re-uploaded file
+# must not take a newer rowid than a correction made after it. Identical crash lines
+# the board sends twice are one crash.
+def _s4_note(saw, text):
+    return f"#NOTE drive=1 mark=1 saw={saw} text=\"{text}\"\n"
+_S4_MARK = ('#MARK drive=1 mark=1 saw=POLICE type=DURING_ALERT uptime=300s heard=0 lat=37.50000 lon=-77.50000 '
+            'mph=20 time=2026-12-01T15:00:00Z alerting=LOW lead="Cradlepoint GW"\n')
+def _s4_eff(st):
+    return [m["saw_effective"] for m in st.marks()]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8f.db")
+    _st = _ws_store(d, [("marks", _S4_MARK + _s4_note("POLICE", "unit seen"))])
+    os.makedirs(os.path.join(d, "notes"))
+    with open(os.path.join(d, "notes", "20261202-101112-000001_review_marks.log"), "w") as f:
+        f.write(_s4_note("NOTHING", "owner: wrong"))
+    _st.ingest_all()
+    assert _s4_eff(_st) == ["NOTHING"]
+    # the board re-uploads the original file: the same note comes back in a newer one,
+    # and it is not a correction made after the owner's
+    with open(os.path.join(d, "2026-12-01", "000001_drive1_marks.log"), "w") as f:
+        f.write(_S4_MARK + _s4_note("POLICE", "unit seen"))
+    _st.ingest_all()
+    assert _s4_eff(_st) == ["NOTHING"]
+    # ... but POLICE, NOTHING, POLICE inside one file is still the answer: the last one
+    with open(os.path.join(d, "2026-12-01", "000002_drive1_marks.log"), "w") as f:
+        f.write(_s4_note("POLICE", "x") + _s4_note("NOTHING", "x") + _s4_note("POLICE", "x"))
+    _st.ingest_all()
+    assert _s4_eff(_st) == ["POLICE"]
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8fb.db")
+    _st = _ws_store(d, [("marks", _S4_MARK)])
+    _p = os.path.join(d, "2026-12-01", "000000_drive1_marks.log")
+    # a delete: the record moves out to deleted/<stamp>-drive<n>-mark<n>/ and its rows go
+    _dele = os.path.join(d, "deleted", "20261202-090000-drive1-mark1", "2026-12-01")
+    os.makedirs(_dele)
+    shutil.move(_p, os.path.join(_dele, "000000_drive1_deleted20261202090000123456_marks.log"))
+    _st.forget_mark(1, 1, emptied=(_p,))
+    assert _s4_eff(_st) == []
+    # the board's next sync sends the drive again, after the delete: the same mark,
+    # and a different mark with the same number (its own uptime)
+    os.makedirs(os.path.join(d, "2026-12-03"))
+    with open(os.path.join(d, "2026-12-03", "000000_drive1_marks.log"), "w") as f:
+        f.write(_S4_MARK)
+    with open(os.path.join(d, "2026-12-03", "000001_drive1_marks.log"), "w") as f:
+        f.write(_S4_MARK.replace("uptime=300s", "uptime=999s"))
+    _st.ingest_all()
+    with _st.db() as c:
+        assert sorted(m["uptime"] for m in _st._marks(c)) == [999], _st.marks()   # the deleted one stays deleted
+    del os.environ["AIRWATCH_DB"]
+# ... but a correction made on the review page always counts: police, not sure, police again
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8fd.db")
+    _st = _ws_store(d, [("marks", _S4_MARK)])
+    os.makedirs(os.path.join(d, "notes"))
+    for _n, _saw in enumerate(("NOTHING", "POLICE", "NOTHING", "POLICE"), 1):
+        _p = os.path.join(d, "notes", f"20261202-09000{_n}-000000_review_marks.log")
+        with open(_p, "w") as f:
+            f.write(f"#NOTE drive=1 mark=1 saw={_saw} at=2026-12-02T09:00:0{_n}-05:00\n")
+        _st.ingest(_p)
+        assert _s4_eff(_st) == [_saw], (_n, _s4_eff(_st))
+    _again = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    _again.ingest_all()
+    assert _s4_eff(_again) == ["POLICE"]
+    del os.environ["AIRWATCH_DB"]
+from store import _distinct_sightings
+_dm = {i: {"drive": 1, "time": f"2026-12-01T10:{m:02d}:00Z", "uptime": m * 60} for i, m in enumerate((0, 8, 16))}
+assert [_distinct_sightings(x, _dm) for x in ((), (0,), (0, 1), (0, 2), (0, 1, 2))] == [0, 1, 1, 2, 2]   # one more press, never fewer
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8fc.db")
+    _st = _ws_store(d, [("marks", _S4_MARK)])
+    _p = os.path.join(d, "2026-12-01", "000000_drive1_marks.log")
+    _dele = os.path.join(d, "deleted", "20261202-090000-drive1", "2026-12-01")
+    os.makedirs(_dele)
+    _moved = os.path.join(_dele, "000000_drive1_deleted20261202090000123456_marks.log")
+    shutil.move(_p, _moved)
+    _st.forget_drive(1, emptied=(_p,))
+    assert _s4_eff(_st) == []
+    # a restore: the moved file back where it was, under the name it was moved out under
+    shutil.copy2(_moved, os.path.join(d, "2026-12-01", os.path.basename(_moved)))
+    _back = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    _back.ingest_all()
+    assert _s4_eff(_back) == ["POLICE"]
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    _rxdata = receiver.DATA
+    receiver.DATA = d
+    try:
+        os.makedirs(os.path.join(d, "2026-12-29"))
+        _line = "drive=9 time=2026-12-29T10:00:00Z POWER DIPPED (brownout)\n"
+        with open(os.path.join(d, "2026-12-29", "100000_drive9_resets.log"), "w") as f:
+            f.write(_line)
+        with open(os.path.join(d, "2026-12-29", "100000_drive9_resets_2.log"), "w") as f:
+            f.write(_line + "drive=9 time=2026-12-29T10:05:00Z RESET (crash)\n")
+        assert len(receiver._log_lines("resets", 50)) == 2, receiver._log_lines("resets", 50)
+    finally:
+        receiver.DATA = _rxdata
+print("what a delete moved out stays out: a re-uploaded copy of a mark or note is the same record, not a new one "
+      "(a correction stands, a deleted mark stays deleted, a same-number mark of its own is kept, a restore "
+      "reads in); the same crash line twice is one crash")
+# Fleet-type units: a generic router label (Cradlepoint, CalAmp - what buses, shops and
+# kiosks run) under one press is likely a roadside router, not a police vehicle. Off
+# the list once the address alerted on 3+ other drives (both cars) with no police
+# press within 10 min of an alert on them. What keeps it: a second separate sighting,
+# a sibling radio of the router confirmed at a press, a HIGH alert that is not only
+# "known unit" status, a police maker's name (Axon), or a police agency's network
+# name it broadcast ("Henrico Sheriff Dept 7" beats fleet, GRTC-MT does not).
+# "Nothing there" and "not sure" presses never corroborate. It used to stay listed
+# on the one press however many drives it passed.
+_GA, _GB, _GC, _GD, _GE, _GF, _GG = ("00:30:44:%s:00:01" % b for b in ("CC", "BB", "DD", "A1", "A2", "EE", "A3"))
+_GS1, _GS2 = "00:30:44:BC:00:10", "00:30:44:BC:00:16"     # one router's two radios, 6 apart
+def _g_files(mac, label, ssid, presses, alerts):
+    return [("marks", "".join(_ws_press(n, mac, label, ssid, "PRF_LO") for n in presses)),
+            ("alerts", "".join(_ws_alert(n, mac, lat=37.5 + 0.02 * i, label=label, ssid=ssid)
+                               for i, n in enumerate(alerts)))]
+_GH, _GH2 = "00:30:44:C4:00:01", "06:30:44:C4:00:01"
+def _g_grtc(presses, alerts):
+    lab = "GRTC/Henrico unit"
+    return [("marks", "".join(_ws_press(n, _GH, lab, "GRTC-MT Wifi", "PRF_LO|SSID_LO")
+                              + _ws_press(n, _GH2, lab, "GRTC-Radio", "PRF_LO|SSID_LO").split("\n", 1)[1] for n in presses)),
+            ("alerts", "".join(_ws_alert(n, m, lat=37.5 + 0.02 * i, label=lab, ssid=w)
+                               for i, n in enumerate(alerts) for m, w in ((_GH, "GRTC-MT Wifi"), (_GH2, "GRTC-Radio"))))]
+def _g_high(mac, label, ssid, tier_label):
+    # one generic press, then HIGH alerts on three unmarked drives with the given label
+    return [("marks", _ws_press(1, mac, label, ssid, "PRF_LO")),
+            ("alerts", "".join(_ws_alert(n, mac, lat=37.5 + 0.02 * i, label=tier_label, ssid=ssid)
+                               .replace("tier=LOW", "tier=HIGH") for i, n in enumerate((2, 3, 4))))]
+for _case, _files, _want in (
+        # the bus router of the real case: a Cradlepoint on the transit agency's
+        # network, an agency-style name that is not a police agency's
+        ("GRTC bus router, one press and two unmarked drives: still listed",
+         _g_files(_GA, "Cradlepoint GW", "GRTC-MT Wifi", (1,), (2, 3)), [_GA]),
+        ("... on three unmarked drives with no press near any: off",
+         _g_files(_GA, "Cradlepoint GW", "GRTC-MT Wifi", (1,), (2, 3, 4)), []),
+        ("... with a second sighting four days later: on again",
+         _g_files(_GA, "Cradlepoint GW", "GRTC-MT Wifi", (1, 5), (2, 3, 4)), [_GA]),
+        ("CalAmp, one press and two unmarked drives: listed",
+         _g_files(_GB, "CalAmp LMU", "", (1,), (2, 3)), [_GB]),
+        ("... on three unmarked drives: off",
+         _g_files(_GB, "CalAmp LMU", "", (1,), (2, 3, 4)), []),
+        ("... with a second sighting: on again",
+         _g_files(_GB, "CalAmp LMU", "", (1, 5), (2, 3, 4)), [_GB]),
+        # a police-specific maker's label is never a generic one, whatever the drives say
+        ("Axon, one press and five drives: listed",
+         _g_files(_GC, "Axon-Fleet 2", "", (1,), (2, 3, 4, 5, 6)), [_GC]),
+        # a HIGH alert with a police maker's label is police-specific evidence ...
+        ("generic label but HIGH alerts labelled Axon: listed", _g_high(_GD, "Cradlepoint GW", "", "Axon-Fleet 2"),
+         [_GD]),
+        # ... a HIGH alert that is only "known unit" status is not: learned from your
+        # own presses, not a police-specific signature
+        ("generic label but HIGH alerts only as a known unit: off",
+         _g_high(_GE, "Cradlepoint GW", "", "Known police unit"), []),
+        # a police agency's network name the router broadcast keeps it
+        ("Cradlepoint on Henrico Sheriff's network, five drives: listed",
+         _g_files(_GF, "Cradlepoint GW", "Henrico Sheriff Dept 7", (1,), (2, 3, 4, 5, 6)), [_GF]),
+        # the router's other radio at the same press is the same sighting, not a second one
+        ("two radios of one router under one press, three unmarked drives: off",
+         [("marks", _ws_press(1, _GS1, "Cradlepoint GW", "", "PRF_LO")
+                   + _ws_press(1, _GS2, "Cradlepoint GW", "", "PRF_LO").split("\n", 1)[1]),
+          ("alerts", _ws_alert(2, _GS1, lat=37.5, label="Cradlepoint GW", ssid="")
+                     + _ws_alert(3, _GS1, lat=37.52, label="Cradlepoint GW", ssid="")
+                     + _ws_alert(4, _GS1, lat=37.54, label="Cradlepoint GW", ssid=""))],
+         []),
+        # the real one: the board's own label, and its second network beside the first
+        ("GRTC label, both networks at the press, two unmarked drives: listed", _g_grtc((1,), (2, 3)), [_GH]),
+        ("... three unmarked drives: off", _g_grtc((1,), (2, 3, 4)), []),
+        ("... with a second sighting four days later: on again", _g_grtc((1, 5), (2, 3, 4)), [_GH]),
+        # a police press near it on a fourth drive does not excuse three without one
+        ("three unmarked drives and one with a press nearby that it did not alert at: off",
+         _g_files(_GA, "Cradlepoint GW", "", (1,), (2, 3, 4, 6))
+         + [("marks", "#MARK drive=6 mark=9 saw=POLICE type=NO_ALERT uptime=900s heard=0 lat=37.56000 lon=-77.50000 "
+                      "mph=20 time=2026-12-06T15:03:00Z alerting=NONE\n")], []),
+        # "nothing there" and "not sure" pressed beside its alerts are not police presses
+        ("a nothing-there and a not-sure press by its alerts: off",
+         _g_files(_GG, "Cradlepoint GW", "", (1,), (2, 3, 4, 5))
+         + [("marks", "#MARK drive=5 mark=2 saw=NOTHING type=DURING_ALERT uptime=900s heard=0 lat=37.56000 "
+                      "lon=-77.50000 mph=20 time=2026-12-05T15:00:05Z alerting=LOW\n"
+                      "#MARK drive=5 mark=3 saw=UNSURE type=DURING_ALERT uptime=905s heard=0 lat=37.56000 "
+                      "lon=-77.50000 mph=20 time=2026-12-05T15:00:10Z alerting=LOW\n")], [])):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "ws8g.db")
+        _st = _ws_store(d, _files)
+        _ku = _st.known_units()
+        assert [u["mac"] for u in _ku] == _want, (_case, _ku)
+        if _want and "second sighting" in _case:
+            assert _ku[0]["confirmed"] == 2 and not _ku[0]["one_press"], (_case, _ku[0])
+        del os.environ["AIRWATCH_DB"]
+print("fleet-type units: a generic router label under one press is off the list once the address alerted on 3+ "
+      "other drives with no police press within 10 min of an alert; a second sighting (not the router's "
+      "other radio at the same press), a police maker's name or an agency's network keeps it, a HIGH alert as only a known unit does not; "
+      "'nothing there' and 'not sure' presses never corroborate")
 # An alert line that was cut (an upload that ended mid-line) is read as far as it is whole, and
 # what it lost is unknown, not "none". Read plainly it gave the router a label of '"Cradlep' or
 # none, and one label that is not a plain router's kept it off the automatic quiet list (and its
@@ -4272,7 +4572,10 @@ for _mac, _addr, _where, _units in (("58:11:22:33:44:55", "random", "mark", 0), 
         with open(os.path.join(day, "1_drive7_alerts.log"), "w") as f:
             f.write(f'A drive=7 up=600 time=2026-12-21T12:00:00Z tier=LOW src=BLE mac={_mac} best=-60 dur=120 seen=9 '
                     'label="Motorola Sol BLE" at=40.50000,-75.50000 from=40.50000,-75.50000 to=40.52000,-75.50000 '
-                    'mph=30 why=[CID_LO|]\n')
+                    'mph=30 why=[CID_LO|]\n'
+                    # heard a mile away next: it moves on its own at=, not on the car's from=/to=
+                    f'A drive=8 up=600 time=2026-12-21T13:00:00Z tier=LOW src=BLE mac={_mac} best=-60 dur=120 seen=9 '
+                    'label="Motorola Sol BLE" at=40.52000,-75.50000 mph=30 why=[CID_LO|]\n')
         if _where == "seen":
             with open(os.path.join(day, "1_drive7_seen.log"), "w") as f:
                 f.write('#SEEN drive=7 n=1 uptime=700s time=2026-12-21T12:01:00Z lat=40.50000 lon=-75.50000\n'

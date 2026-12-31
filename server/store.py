@@ -237,7 +237,11 @@ TIER_RANK = {"HIGH": 5, "LOW": 4, "ECHO": 3, "QUIET": 2, "SILENCED": 1}
 # run too. Only these can be quieted automatically (auto_quiet); police-specific
 # makers (Axon, Motorola Solutions, Panasonic, docks, ALPR cameras ...) and
 # every name rule (GRTC, VSP, COVA-, govt, Sheriff ...) keep alerting.
+# (FLEET_UNIT_LABELS, below, adds what known_units() also treats as fleet equipment)
 GENERIC_ROUTER_LABELS = ("Cradlepoint", "Sierra AirLink", "Peplink", "Pepwave", "CalAmp", "Digi vehicle router")
+# GRTC is the city's bus company; a marked police truck was heard with the same
+# network, so it alerts, but the name alone is no proof of police.
+FLEET_UNIT_LABELS = GENERIC_ROUTER_LABELS + ("GRTC/Henrico unit",)
 
 # A home cable modem whose WPS says "Motorola" (Surfboard gateways) matches the
 # LOW "Motorola Device HW" rule, which is there for Motorola radios. It may
@@ -747,6 +751,36 @@ def encounters(marks):
     return out
 
 
+def _apart(times, gap=600):
+    """How many of these sorted times can be picked more than gap apart. Not the
+    number of gaps between neighbours: a press between two sightings joined them
+    into one, so one more press made fewer."""
+    n, last = 0, None
+    for t in times:
+        if last is None or t - last > gap:
+            n, last = n + 1, t
+    return n
+
+
+def _distinct_sightings(mids, marks):
+    """How many separate police sightings the given press marks are. Two presses
+    count as separate sightings only when more than 600 s apart: by their clock
+    time, on any drives; by uptime, on one drive, when neither has a clock time.
+    Undated presses on different drives are never separate: a drive with no clock
+    time can be another drive's, and the gap between them cannot be told.
+    (encounters() is the board's own 120 s grouping; this is what the "2+
+    sightings" promotion in known_units means.)"""
+    if not mids:
+        return 0
+    timed = sorted(t for t in (_epoch(marks[i].get("time")) for i in mids) if t is not None)
+    if timed:
+        return _apart(timed)
+    if len({marks[i]["drive"] for i in mids}) > 1:
+        return 1
+    ups = sorted(u for u in (marks[i].get("uptime") for i in mids) if u is not None)
+    return max(1, _apart(ups))
+
+
 def evidence(why, src, best):
     """What an alert rested on, from its why= flags: 'Wi-Fi address', 'BT service',
     'echo only' (only traffic sent to it was heard, never the device) ..."""
@@ -1052,6 +1086,7 @@ class Store:
         self._cache_lock = threading.Lock()
         self._busy = 0                    # uploads accepted but not indexed yet (busy_enter/exit)
         self.unread = {}                  # upload file -> why it could not be indexed (see ingest)
+        self._deleted = None              # records a delete moved out, by identity; scanned at the first need
         self._busy_cv = threading.Condition()
         # AIRWATCH_DB: keep the index on a local disk when data/ is on NFS or
         # SMB (SQLite's WAL mode needs local file locking). It is rebuilt from
@@ -1345,10 +1380,12 @@ class Store:
         """A drive deleted from the review page (its records were moved out of the
         logs): its marks with their lines, its alerts and notes leave the index.
         Returns how many rows went."""
+        self._deleted = None             # the delete's folder is scanned again at the next ingest
         return self._forget("drive = ?", (drive,), "drive = ?", "drive = ?", (drive,), emptied)
 
     def forget_mark(self, drive, mark, uptime=None, emptied=()):
         """One mark deleted from the review page: it, its lines and its notes."""
+        self._deleted = None             # the delete's folder is scanned again at the next ingest
         if uptime is None:
             # the press only: a 3-minute sample has numbers of its own, and one with
             # the same number stayed in the logs while its row was deleted here
@@ -1420,6 +1457,46 @@ class Store:
         self.unread.pop(path, None)
         return n
 
+    def _deleted_ids(self):
+        """The records a delete moved out of the logs, by their exact identity - a
+        mark by (drive, mark, uptime), a note by (drive, mark, saw, text), an
+        alert by (drive, up, mac) - each with the delete's time. The board never
+        hears of a delete: when it sends a drive again, the records that were
+        deleted come back with it. One of those is the same record again, not a
+        new one; a different mark with the same number is a different record and
+        is kept. A re-upload only loses to the delete when its file is not newer
+        than the delete's stamp - a restore, moved back from deleted/ with its
+        "_deleted" name (or, from folders that kept the original names, a file
+        older than the delete), is read in."""
+        if self._deleted is None:
+            ids = {}
+            root = os.path.join(self.data, "deleted")
+            for folder in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+                m = re.match(r"(\d{8})-(\d{6})", folder)
+                cut = m.group(1) + m.group(2) if m else "9" * 14   # an unparseable stamp skips nothing
+                for dirpath, _, files in os.walk(os.path.join(root, folder)):
+                    for fn in sorted(files):
+                        if not re.search(r"_(marks|samples|alerts)\b.*\.log$|_(marks|samples|alerts)_\d+\.log$", fn):
+                            continue             # (the full record is megabytes and holds none of these)
+                        try:
+                            with open(os.path.join(dirpath, fn), encoding="utf-8", errors="replace") as f:
+                                text = f.read()
+                        except OSError:
+                            continue
+                        ms, ns = logparse.parse_marks(text)
+                        for mk in ms:
+                            if mk["drive"] is not None and mk["mark"] is not None:
+                                k = ("mark", mk["drive"], mk["mark"], mk["uptime"])
+                                ids[k] = min(ids.get(k, cut), cut)
+                        for n in ns:
+                            k = ("note", n["drive"], n["mark"], n["saw"], n["text"])
+                            ids[k] = min(ids.get(k, cut), cut)
+                        for a in logparse.parse_alerts(text):
+                            k = ("alert", a["drive"], a["up"], a["mac"])
+                            ids[k] = min(ids.get(k, cut), cut)
+            self._deleted = ids
+        return self._deleted
+
     def _ingest(self, path):
         name = os.path.basename(path)
         kind = ("marks" if "_marks" in name else "alerts" if "_alerts" in name
@@ -1449,7 +1526,17 @@ class Store:
                     c.execute(SEEN_TRACK_FILL.format(f" AND drive IN ({_qs(part)})"), part * 2)
             elif kind in ("marks", "samples"):
                 marks, notes = logparse.parse_marks(text)
+                # a delete's records, by identity: the board never heard of the delete and
+                # sends them again with a re-upload. A file moved back from deleted/ (a
+                # restore) carries "_deleted" in its name and is read in as ever; so is one
+                # older than the delete (folders from before the new names kept theirs).
+                gone = self._deleted_ids()
+                cut = self._file_time(path)[:14]      # when this file arrived
+                restored = "_deleted" in name
                 for m in marks:
+                    k = ("mark", m["drive"], m["mark"], m["uptime"])
+                    if k in gone and not restored and cut >= gone[k]:
+                        continue
                     cur = c.execute(
                         "INSERT OR IGNORE INTO marks(drive,mark,saw,type,uptime,heard,time,lat,lon,mph,"
                         "alerting,lead,last_alert,followup_of,header) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1477,21 +1564,47 @@ class Store:
                           None if l["beeped"] is None else int(l["beeped"]),
                           None if l["shown"] is None else int(l["shown"]))
                          for l in m["lines"]])
-                c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw,src,line) VALUES(?,?,?,?,?,?,?)",
-                              [(n["drive"], n["mark"], n["saw"], n["text"], n["raw"], path, n["line"])
-                               for n in notes])
+                # A note that has already arrived is not a new one: the board's notes carry
+                # no time, so a copy of one that came back in a re-uploaded file would take
+                # a newer rowid than a correction made after it, and the correction would be
+                # undone. Duplicates inside one file stay: POLICE, NOTHING, POLICE there -
+                # the last one is the answer.
+                # A correction made on the review page is always a new one, its own file
+                # with its own time (notes/): changed to "not sure" and back to POLICE,
+                # the last of the three says the same as the first and is the answer.
+                review = os.path.basename(os.path.dirname(path)) == "notes"
+                if notes:
+                    have = set() if review else {tuple(r) for r in c.execute("SELECT drive, mark, saw, text FROM notes")}
+                    rows = []
+                    for n in notes:
+                        if (n["drive"], n["mark"], n["saw"], n["text"]) in have:
+                            continue
+                        k = ("note", n["drive"], n["mark"], n["saw"], n["text"])
+                        if k in gone and not restored and not review and cut >= gone[k]:
+                            continue
+                        rows.append((n["drive"], n["mark"], n["saw"], n["text"], n["raw"], path, n["line"]))
+                    c.executemany("INSERT OR IGNORE INTO notes(drive,mark,saw,text,raw,src,line) VALUES(?,?,?,?,?,?,?)",
+                                  rows)
             else:
+                gone = self._deleted_ids()
+                cut = self._file_time(path)[:14]
+                restored = "_deleted" in name
+                rows = []
+                for a in logparse.parse_alerts(text):
+                    k = ("alert", a["drive"], a["up"], a["mac"])
+                    if k in gone and not restored and cut >= gone[k]:
+                        continue                    # a deleted drive's alert, coming back with a re-upload
+                    rows.append((a["drive"], a["up"], a["time"], a["tier"], a["src"], a["mac"], a["best"], a["ch"],
+                                 a["dur"], a["seen"], a["label"], a["ssid"], a["lat"], a["lon"], a["mph"],
+                                 int(a["muted"]), a["ongoing"], a["ended"], a["why"],
+                                 json.dumps(a["tl"]) if a["tl"] else None, *a["from"], *a["to"], a["moved"],
+                                 int(a["cluster"]), a["asked"], a["wps"], a["raw"], int(a["hushed"]), int(a["sound_off"])))
+                # REPLACE: an alert journaled again (it came back, or rose to HIGH) keeps its latest line
                 c.executemany(
-                    # REPLACE: an alert journaled again (it came back, or rose to HIGH) keeps its latest line
                     "INSERT OR REPLACE INTO alerts(drive,up,time,tier,src,mac,best,ch,dur,seen,label,ssid,"
                     "lat,lon,mph,muted,ongoing,ended,why,tl,from_lat,from_lon,to_lat,to_lon,moved,cluster,asked,wps,raw,"
                     "hushed,sound_off) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    [(a["drive"], a["up"], a["time"], a["tier"], a["src"], a["mac"], a["best"], a["ch"],
-                      a["dur"], a["seen"], a["label"], a["ssid"], a["lat"], a["lon"], a["mph"],
-                      int(a["muted"]), a["ongoing"], a["ended"], a["why"],
-                      json.dumps(a["tl"]) if a["tl"] else None, *a["from"], *a["to"], a["moved"],
-                      int(a["cluster"]), a["asked"], a["wps"], a["raw"], int(a["hushed"]), int(a["sound_off"]))
-                     for a in logparse.parse_alerts(text)])
+                    rows)
             c.execute("INSERT INTO files VALUES(?,?,?,?)", (path, kind, os.path.getsize(path), time.time()))
             self.repair_quiet_labels(c)       # this upload's quiet rows, or older ones it now has a label for
         with self._cache_lock:            # cached projections are out of date
@@ -2557,14 +2670,26 @@ class Store:
     def police_spots(self, min_days=3, radius_m=300, max_spots=16):
         """Known police spots: places (within radius_m, ~1,000 ft) where the
         owner pressed "police" on min_days or more different days (Eastern
-        dates; several presses on one day count once). Unsure marks don't
+        dates; several presses on one day count once). A mark with no clock
+        time of its own counts as the day its drive counts as; one whose drive
+        has no clock anywhere counts as no day at all. Unsure marks don't
         count. The board shows "POLICE SPOT" with a yellow flash and three
         soft ticks, and while there gives a MAYBE alert the POLICE sound."""
+        when = self.drive_when()      # ask before opening a connection: drive_when opens its own
         with self.db() as c:
             marks = [m for m in self._marks(c) if m["saw_effective"] == "POLICE" and m["lat"] is not None]
         spots = []
         for m in sorted(marks, key=lambda m: m["time"] or ""):
-            day = local_day(m["time"]) or f"drive {m['drive']}"   # local date (EST / EDT)
+            # local date (EST / EDT). Without one of its own, the drive's date;
+            # a drive with no clock anywhere is no day (it could be the same day
+            # as another mark or a different one - it cannot be told), and the
+            # mark is left out of the day count: it used to be its own "day",
+            # "drive N", so three time-less presses on three drives at one spot
+            # were three days and made a police spot.
+            day = local_day(m["time"])
+            if day is None:
+                t = when(m["drive"])[0]
+                day = local_day(_iso(t, 0)) if t != float("inf") else None
             near = [s for s in spots if dist_m(s["lat"], s["lon"], m["lat"], m["lon"]) <= radius_m]
             if near:
                 s = min(near, key=lambda s: dist_m(s["lat"], s["lon"], m["lat"], m["lon"]))
@@ -2572,7 +2697,8 @@ class Store:
                 s = {"pts": [], "days": set(), "drives": set()}
                 spots.append(s)
             s["pts"].append((m["lat"], m["lon"]))
-            s["days"].add(day)
+            if day is not None:
+                s["days"].add(day)
             s["drives"].add(m["drive"])
             s["lat"] = sum(p[0] for p in s["pts"]) / len(s["pts"])
             s["lon"] = sum(p[1] for p in s["pts"]) / len(s["pts"])
@@ -2615,7 +2741,11 @@ class Store:
         where the owner saw police, and that has since been heard at least
         moved_m (a mile) away - it moves, so it is in a vehicle or carried, not
         a building's router that happens to sit near a spot where police park.
-        Alerting at the press is what counts (ALERT lines). One that had ended up
+        Movement is judged by the at= positions (where the device itself was
+        heard strongest); from=/to= are where the car was and count only two
+        miles or more from the at=. A device fixed() calls stationary is never
+        a unit. Two presses are one sighting unless more than 600 s apart
+        (_distinct_sightings). Alerting at the press is what counts (ALERT lines). One that had ended up
         to 90 s before (EARLIER: a camera passed a mile back, no longer in range
         when the owner saw the police car) counts less: it can be the second
         sighting of a device that was alerting at the press of another, never
@@ -2641,6 +2771,9 @@ class Store:
         named 2.4 GHz radio was on record as a fleet's)."""
         forget = {f.upper() for f in forget}
         when = self.drive_when()
+        # A device fixed() calls stationary is never a unit, whatever the alert
+        # spans say. Ask before opening a connection (fixed() opens its own).
+        fixed = {f["mac"] for f in self.fixed() if f["stationary"]}
         with self.db() as c:
             marks = {m["id"]: m for m in self._marks(c)}
             hit = {i for i, m in marks.items() if m["kind"] == "hit"}
@@ -2673,8 +2806,9 @@ class Store:
             # router passing at the same moment): the device must have LED the
             # encounter - the only device alerting under the mark's lead label
             # (with several, say "Cradlepoint GW" twice, which one was police
-            # can't be told) - or have alerted at two separate confirmed encounters,
-            # at one of them at least still alerting at the press.
+            # can't be told) - or have alerted at two separate confirmed
+            # sightings (_distinct_sightings: more than 600 s apart), at one of
+            # them at least still alerting at the press.
             led = set()
             led_at = {}
             for mid, rows in at_hit.items():
@@ -2691,7 +2825,7 @@ class Store:
                     for m in cands:
                         led_at.setdefault(m, set()).add(mid)
             seen = {m: ids for m, ids in seen.items()
-                    if m in led or (m in at_press and len({enc[i] for i in ids}) >= 2)}
+                    if m in led or (m in at_press and _distinct_sightings(ids, marks) >= 2)}
             # As many "nothing there" encounters as confirmed ones: not a unit. Counted for
             # the router, all its radios together, like everything else here: with its two
             # radios promoted from one press, the three "nothing there" presses at which
@@ -2723,8 +2857,16 @@ class Store:
             pts, last, latest, ssid = {}, {}, {}, {}
             for r in c.execute(f"SELECT mac, drive, time, tier, ended, ssid, lat, lon, from_lat, from_lon, to_lat, to_lon "
                                f"FROM alerts WHERE mac IN ({q})", list(seen)):
-                for la, lo in ((r["lat"], r["lon"]), (r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])):
-                    if la is not None:
+                # at= is where the device itself was heard strongest, so it is the
+                # device's position. from=/to= are where the CAR was first and
+                # last (firmware noteDeviceTrail writes gps.lat/gps.lon): points
+                # only when two miles or more from the at= - then the device
+                # moved during the encounter, not the car driving past a roadside
+                # router. 3219 m is twice moved_m's default.
+                if r["lat"] is not None:
+                    pts.setdefault(r["mac"], []).append((r["lat"], r["lon"], r["drive"]))
+                for la, lo in ((r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])):
+                    if r["lat"] is not None and la is not None and dist_m(r["lat"], r["lon"], la, lo) >= 3219:
                         pts.setdefault(r["mac"], []).append((la, lo, r["drive"]))
                 last[r["mac"]] = max(filter(None, (last.get(r["mac"]), r["time"])), default=None)
                 # for the order only: an alert with no clock time is not thereby the oldest
@@ -2746,25 +2888,90 @@ class Store:
                 f"SELECT DISTINCT mac FROM lines WHERE mac IN ({q}) AND kind='BLE' AND addr IS NOT NULL AND addr != 'public' "
                 f"UNION SELECT DISTINCT mac FROM seen WHERE mac IN ({q}) AND kind='BLE' AND addr IS NOT NULL "
                 "AND addr != 'public'", list(seen) * 2)}
+            # Fleet-type units: a generic router label (GENERIC_ROUTER_LABELS, what
+            # buses, shops and kiosks run) under one press is likely a roadside
+            # router, not a police vehicle. Off the list once the address alerted
+            # on 3+ other drives (both cars) with no police press within 10 min of
+            # an alert on them. What keeps it: police-specific evidence - a second
+            # separate sighting (_distinct_sightings) of any radio of the router (its
+            # two radios at ONE press are one sighting, not two), a HIGH alert that is not only "known unit"
+            # status, a police maker's name (vendor or label; not the generic
+            # maker its own generic label implies - Cradlepoint is in POLICE_HINTS
+            # as a router maker, and a bus's Cradlepoint must not be exempted by
+            # it), or a police agency's network name it broadcast or searched for
+            # (fleet.beats_fleet). "Nothing there" and "not sure" presses never
+            # corroborate. Drives are counted, not alerts, and only those with no police
+            # press near: one chance press on a fourth drive does not excuse three.
+            drops = set()
+            press_at = {}      # drive -> [(clock, uptime)] of police presses, with an alert or without
+            for i, m in marks.items():
+                if m["kind"] in ("hit", "miss"):
+                    press_at.setdefault(m["drive"], []).append((_epoch(m.get("time")), m.get("uptime")))
+            # The router makers are in POLICE_HINTS too (police run Cradlepoints and
+            # Peplinks), but a hint that is a generic label's own maker must not exempt
+            # it: CRADLEPOINT, SIERRA WIRELESS, PEPLINK, PEPWAVE share a word with one of
+            # GENERIC_ROUTER_LABELS, so a bus's Cradlepoint is not exempted by its maker.
+            hints = tuple(h for h in POLICE_HINTS
+                          if not any(w in g.upper() for w in h.upper().split() for g in GENERIC_ROUTER_LABELS))
+            for mac, mids in seen.items():
+                if not (label.get(mac) or "").startswith(FLEET_UNIT_LABELS):
+                    continue
+                mids = set().union(*(seen[x] for x in seen if x == mac or mac_siblings(mac, x)))
+                mid = mac[3:8].upper()       # the second and third byte: every radio of the router shares them
+                drives, names, labs, high, at_times = set(), set(), set(), False, {}
+                for r in c.execute(f"SELECT mac, drive, up, time, tier, label, ssid, asked FROM alerts "
+                                   f"WHERE (mac = ? OR mac LIKE ?) AND tier IN {BEEP_SQL}", (mac, f"__:{mid}:%")):
+                    if r["mac"] != mac and not mac_siblings(mac, r["mac"]):
+                        continue             # same second and third byte, no radio of this router
+                    drives.add(r["drive"])
+                    at_times.setdefault(r["drive"], []).append((r["time"], r["up"]))
+                    if r["ssid"]:
+                        names.add(r["ssid"])
+                    if r["asked"]:
+                        names.add(r["asked"])
+                    if r["label"]:
+                        labs.add(r["label"])
+                    if r["tier"] == "HIGH" and r["label"] != KNOWN_UNIT_LABEL:
+                        high = True
+                if _distinct_sightings(mids, marks) >= 2 or high:
+                    continue
+                vend = (self.vendor(mac) or "").upper()
+                if (any(h in vend or any(h in l.upper() for l in labs) for h in hints)
+                        or any(fleet.beats_fleet(n) for n in names)):
+                    continue
+                other = drives - {marks[i]["drive"] for i in mids}
+                def near_press(d):
+                    for t, u in press_at.get(d, ()):
+                        for a_t, a_u in at_times.get(d, ()):
+                            a_t = _epoch(a_t)
+                            if t is not None and a_t is not None:
+                                if abs(t - a_t) <= 600:
+                                    return True
+                            elif u is not None and a_u is not None and abs(u - a_u) <= 600:
+                                return True
+                    return False
+                if sum(1 for d in other if not near_press(d)) >= 3:
+                    drops.add(mac)
         out = []
         for mac, mids in seen.items():
             if (mac in bad or mac in fire or _or_radio(mac, fleets) or _or_radio(mac.upper(), forget)
+                    or _or_radio(mac, fixed) or mac in drops
                     or ((is_random(mac) or mac in ble_random) and mac not in public_ble)):
                 continue
             p = pts.get(mac, [])
             span = _span_m(p, moved_m) if len(p) > 1 else 0
             if span < moved_m:
                 continue
-            n_enc = len({enc[i] for i in mids})
+            n_sight = _distinct_sightings(mids, marks)
             out.append({"mac": mac, "label": label.get(mac), "ssid": ssid.get(mac), "vendor": self.vendor(mac),
                         # of the confirmed sightings: at how many it had ended before the press
-                        "ended_before": n_enc - len({enc[i] for i in at_press.get(mac, ())}),
-                        "confirmed": n_enc, "confirmed_drives": sorted({marks[i]["drive"] for i in mids}),
+                        "ended_before": n_sight - _distinct_sightings(at_press.get(mac, ()), marks),
+                        "confirmed": n_sight, "confirmed_drives": sorted({marks[i]["drive"] for i in mids}),
                         # why it was promoted: the presses, and the rule that let it in
                         "presses": sorted((marks[i]["drive"], marks[i]["mark"]) for i in mids),
                         "leads": sorted({marks[i].get("lead") or "" for i in mids} - {""}),
-                        "why": "alerted at 2+ police sightings" if n_enc >= 2 else "the only alert under the lead at one police sighting",
-                        "one_press": n_enc < 2,
+                        "why": "alerted at 2+ police sightings" if n_sight >= 2 else "the only alert under the lead at one police sighting",
+                        "one_press": n_sight < 2,
                         "against": against[mac],     # "nothing there" sightings it (any radio of it) was alerting at
                         "drives": sorted({x[2] for x in p}), "span_m": round(span), "last": last.get(mac)})
         out.sort(key=lambda e: latest.get(e["mac"], (0,)), reverse=True)     # newest first ...

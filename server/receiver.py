@@ -290,6 +290,9 @@ def _log_lines(kind, limit, drive=None):
     """Lines of one uploaded log kind (newest first), times shown in Eastern.
     drive: only that drive's lines (drive=N in the line), however old."""
     out, mine = [], re.compile(rf"\bdrive={drive}\b") if drive is not None else None
+    # the same crash line twice is one crash: the board sends the copy an earlier
+    # failed attempt left and then the log again, every line of it twice
+    seen = set() if kind == "resets" else None
     for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
         for fn in sorted(os.listdir(os.path.join(DATA, day)), reverse=True):
             # also <kind>_2.log: the second upload of one second (save_upload). The board
@@ -300,6 +303,10 @@ def _log_lines(kind, limit, drive=None):
             with open(os.path.join(DATA, day, fn), encoding="utf-8", errors="replace") as f:
                 for line in reversed(f.read().splitlines()):
                     if line.strip() and (mine is None or mine.search(line)):
+                        if seen is not None:
+                            if line.strip() in seen:
+                                continue
+                            seen.add(line.strip())
                         out.append({"id": f"{day}/{fn}", "uploaded": f"{day} {fn[:2]}:{fn[2:4]}",
                                     "line": eastern_times(line.strip())})
             if len(out) >= limit:

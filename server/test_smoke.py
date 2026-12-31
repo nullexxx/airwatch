@@ -1191,6 +1191,18 @@ assert _read("airwatch_bt", "airwatch_helper.h") == _read("airwatch_c5", "airwat
     "airwatch_helper.h differs between airwatch_bt/ and airwatch_c5/"
 print("link files: the same in every board's folder")
 
+# A newer push cancels an older run of the same workflow on the same branch:
+# without this, two pushes in a row build two images of nearly the same code and
+# the older run can finish last and publish it. Checked as text: no YAML library
+# is used here on purpose.
+for _wf in ("builder-image.yml", "receiver-image.yml", "firmware-check.yml"):
+    with open(os.path.join(_root, ".github", "workflows", _wf)) as _f:
+        _y = _f.read()
+    assert "\nconcurrency:\n" in _y, f"{_wf} has no concurrency block"
+    assert "${{ github.workflow }}-${{ github.ref }}" in _y, f"{_wf} concurrency group is not workflow + ref"
+    assert "cancel-in-progress: true" in _y, f"{_wf} does not cancel older runs"
+print("workflows: a newer push cancels an older run of the same workflow on the same branch")
+
 # Review fixes: local dates, a correction never reaching a background sample,
 # phone services, the radio of a Bluetooth device, 5 GHz channels, rebuild order.
 import store as _st
@@ -4183,6 +4195,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     _s.ingest_all()
     _pf = _s.performance()
     assert (_pf["police"], _pf["hit"], _pf["miss"], _pf["nothing"], _pf["false"]) == (2, 0, 2, 1, 1), _pf
+    # no false_rate: "nothing there" presses are usually made during an alert, so the
+    # ratio would read false alarms out of presses that were not false alarms
+    assert "false_rate" not in _pf and all("false_rate" not in b for b in _pf["by_setup"]), _pf
     assert _pf["by_setup"][0]["setup"] == "no helper data", _pf["by_setup"]
     assert len(_pf["misses"]) == 2 and all(m["why"] in _pf["miss_why"] for m in _pf["misses"]), _pf["misses"]
     _jm = next(m for m in _pf["misses"] if m["mark"] == 3)                 # an alert ended 12 s before the press
@@ -4274,6 +4289,76 @@ with tempfile.TemporaryDirectory() as d:
     _rxn.DATA, _rxn.STORE = _was
     del os.environ["AIRWATCH_DB"]
 print("newest across cars: How it did, full record, journal, police view and drive list go by time, not drive number")
+# Drives the board only sampled, and drives known only from the full record (no press,
+# no alert, not even a sample), are drives too: both are listed. The one with a clock
+# is timed by its first and last stay (the block header's time is the clock at the end
+# of the block's uptime, so a stay at start seconds is time - uptime + start); the one
+# the board had no clock on is listed with no time, as "no GPS time" on the page. The
+# record's times come from the cached spans the drive list already asks for, not a scan
+# of the record on every page load.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "drives.db")
+    _day = os.path.join(d, "2026-12-14")
+    os.makedirs(_day)
+    _mac = "00:0B:A5:00:00:55"
+    def _file(at, drive, kind, text):
+        with open(os.path.join(_day, f"{at}_drive{drive}_{kind}.log"), "w") as f:
+            f.write(text)
+    # car 1, drive 7: background samples only, no press and no alert
+    _file("000001", 7, "marks", '#SAMPLE drive=7 n=1 type=NO_ALERT uptime=400s heard=1 obs_dropped=0 '
+           'time=2026-12-14T12:00:00Z lat=40.7 lon=-75.4 mph=45 alerting=NONE\n'
+           f'WIFI {_mac} frames=B ch=6 rssi=-70 secs=5 ago=500ms first=20000ms ssid="HomeNet"\n')
+    # car 1, drive 8: the full record only, with a clock (13:00:00 at 900 s uptime, so
+    # power-on was 12:45:00 and the stays at 0 / 60 / 120 s are 12:45:00 to 12:47:00)
+    _file("000002", 8, "seen", "#SEEN drive=8 n=3 uptime=900s lines=3 total=3 lost=0 time=2026-12-14T13:00:00Z\n"
+           + "".join(f"WIFI {_mac} frames=B ch=6 rssi=-70 secs=1 start={i * 60}s dur=1s best_at={i * 60}s\n"
+                     for i in range(3)))
+    # car 2, drive 1000009: the full record only, and no clock on it at all
+    _file("000003", 1000009, "seen", "#SEEN drive=1000009 n=1 uptime=900s lines=1 total=1 lost=0\n"
+          f"WIFI {_mac} frames=B ch=6 rssi=-70 secs=1 start=0s dur=1s best_at=0s\n")
+    _s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    _s.ingest_all()
+    assert not _s.unread, _s.unread
+    assert [r["drive"] for r in _s.drives()] == [1000009, 8, 7], _s.drives()
+    _dv = {r["drive"]: r for r in _s.drives()}
+    assert (_dv[7]["n"], _dv[7]["samples"], _dv[7]["marks"], _dv[7]["alerts"]) == (1, 1, 0, 0), _dv[7]
+    assert (_dv[7]["first"], _dv[7]["last"]) == ("2026-12-14T12:00:00Z", "2026-12-14T12:00:00Z"), _dv[7]
+    assert (_dv[8]["n"], _dv[8]["marks"], _dv[8]["alerts"], _dv[8]["samples"]) == (0, 0, 0, 0), _dv[8]
+    assert (_dv[8]["first"], _dv[8]["last"]) == ("2026-12-14T12:45:00Z", "2026-12-14T12:47:00Z"), _dv[8]
+    assert (_dv[8]["seen_stays"], _dv[8]["seen_devices"]) == (3, 1), _dv[8]
+    assert (_dv[1000009]["first"], _dv[1000009]["last"]) == (None, None), _dv[1000009]
+    assert (_dv[1000009]["seen_stays"], _dv[1000009]["seen_devices"]) == (1, 1), _dv[1000009]
+    assert any(k[0] == "_drive_spans" for k in _s._cache)     # the record's times: the cached spans, not a scan
+    del os.environ["AIRWATCH_DB"]
+print("the drive list: a drive only sampled and a drive only in the full record are listed; its times come from the cached spans")
+# LIKE wildcards only when typed as wildcards: a search is looked for as written, so
+# "Cafe%_50" finds that cafe and not every cafe-shaped name, and "11_22" is no part
+# of an address at all. (A device name or a WPS text is whatever the device broadcast:
+# it is data to search for, never a pattern to run.)
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "like.db")
+    _day = os.path.join(d, "2026-12-15")
+    os.makedirs(_day)
+    with open(os.path.join(_day, "000001_drive61_seen.log"), "w") as f:
+        f.write("#SEEN drive=61 n=5 uptime=900s lines=5 total=5 lost=0 time=2026-12-15T12:00:00Z\n"
+                'WIFI 11:22:33:44:55:01 frames=B ch=6 rssi=-70 secs=1 start=0s dur=1s best_at=0s ssid="Cafe%_50"\n'
+                'WIFI 11:22:33:44:55:02 frames=B ch=6 rssi=-70 secs=1 start=1s dur=1s best_at=1s ssid="CafeXY50"\n'
+                'WIFI 11:22:33:44:55:03 frames=B ch=6 rssi=-70 secs=1 start=2s dur=1s best_at=2s ssid="a_b"\n'
+                'WIFI 11:22:33:44:55:04 frames=B ch=6 rssi=-70 secs=1 start=3s dur=1s best_at=3s ssid="axb"\n'
+                'WIFI 11:22:33:44:55:05 frames=B ch=6 rssi=-70 secs=1 start=4s dur=1s best_at=4s ssid="back\\slash"\n')
+    _s = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    _s.ingest_all()
+    assert not _s.unread, _s.unread
+    assert [r["mac"] for r in _s.seen(q="Cafe%_50")] == ["11:22:33:44:55:01"]
+    assert [r["mac"] for r in _s.seen(q="CafeXY50")] == ["11:22:33:44:55:02"]
+    assert [r["mac"] for r in _s.seen(q="a_b")] == ["11:22:33:44:55:03"]
+    assert [r["mac"] for r in _s.seen(q="back\\slash")] == ["11:22:33:44:55:05"]
+    # newest first: the stay at start=4 s, then down to start=0 s
+    assert [r["mac"] for r in _s.seen(mac="11:22:33")] == [f"11:22:33:44:55:0{i}" for i in (5, 4, 3, 2, 1)]
+    assert _s.seen(mac="11_22:33") == []               # "_" is no part of an address: no wildcard
+    assert _s.seen_totals(q="Cafe%_50") == {"total": 1, "drives": [61]}
+    del os.environ["AIRWATCH_DB"]
+print("the finder's filter: % and _ in a search are the text itself, not wildcards")
 # ... a car never given a time: one upload carries every drive not yet sent and is
 # named after the drive the board is on by then, so the earlier ones have no file
 # name of their own and counted as newer than everything. And the lists the page
@@ -4807,3 +4892,94 @@ assert _rc.remap_drives(_old, 0) == _old == _rc.remap_drives(_old, 0, 1, 0)
 _new = _rc.remap_drives(_old, 2, 1, 241)                    # a second car: renumbered, then into its own range
 assert _new.count(b"drive=%d" % (2 * _rc.CAR_SPAN + 241)) == 5 and b"#MARK drive=%d " % (2 * _rc.CAR_SPAN + 17) in _new
 print("data loss: damaged lines cost one line, half a position is none, unread files are named, the last correction counts, renumbered drives")
+# SIGTERM (docker stop) ends the server cleanly: the serve loop stops, the
+# upload being indexed is finished (an upload is acknowledged before its file
+# is indexed), and the process exits at once with 0 - not killed by the
+# signal. Started for real: without a handler SIGTERM kills the receiver
+# mid-index, and the drive just uploaded is missing from the index.
+import signal, socket, subprocess, sys, time as _tm, urllib.request
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    _sk = socket.socket()
+    _sk.bind(("127.0.0.1", 0))
+    _port = _sk.getsockname()[1]
+    _sk.close()
+    _env = dict(os.environ, AIRWATCH_DATA=d, AIRWATCH_PORT=str(_port), AIRWATCH_TOKEN="t0ken",
+                AIRWATCH_UI_OPEN="1", AIRWATCH_UI_PASSWORD="", PYTHONDONTWRITEBYTECODE="1",
+                HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")  # no vendor downloads
+    _env.pop("AIRWATCH_DB", None)
+    _p = subprocess.Popen([sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "receiver.py")],
+                          env=_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    _up = False
+    for _ in range(100):
+        if _p.poll() is not None:
+            raise AssertionError("the receiver stopped:\n" + _p.stdout.read())
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{_port}/healthz", timeout=1).read()
+            _up = True
+            break
+        except Exception:
+            _tm.sleep(0.1)
+    assert _up, "the receiver did not start"
+    _body = (b"#MARK drive=9 mark=1 saw=POLICE type=NO_ALERT uptime=900s heard=1 "
+             b"time=2026-12-16T12:00:00Z lat=40.5 lon=-75.5 mph=30\n")
+    _req = urllib.request.Request(f"http://127.0.0.1:{_port}/upload?kind=marks&drive=9", data=_body,
+                                  method="POST", headers={"X-AirWatch-Token": "t0ken"})
+    assert urllib.request.urlopen(_req, timeout=5).read().decode().startswith("OK ")
+    _p.send_signal(signal.SIGTERM)                    # docker stop: right after the upload was answered
+    _t0 = _tm.monotonic()
+    _out = _p.communicate(timeout=10)[0]
+    assert _p.returncode == 0, f"the receiver did not exit cleanly (code {_p.returncode}):\n{_out}"
+    assert "stopped" in _out and _tm.monotonic() - _t0 < 8, _out
+    _s2 = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    assert [m["drive"] for m in _s2.marks()] == [9], _s2.marks()   # the upload was indexed before the exit
+print("docker stop: SIGTERM finishes the upload being indexed, then the server exits cleanly and at once")
+# An upload that could not be read at ingest is tried again in the background,
+# not skipped until the next start: the board has deleted its copy, so the
+# saved file is all there is of it. A directory where the log file should be
+# cannot be read; once the real file is there, a retry round indexes it.
+import sqlite3 as _sq3
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    _sk = socket.socket()
+    _sk.bind(("127.0.0.1", 0))
+    _port = _sk.getsockname()[1]
+    _sk.close()
+    _day = os.path.join(d, "2026-12-16")
+    os.makedirs(os.path.join(_day, "000001_drive1000007_marks.log"))   # a directory: not readable
+    _env = dict(os.environ, AIRWATCH_DATA=d, AIRWATCH_PORT=str(_port), AIRWATCH_TOKEN="t0ken",
+                AIRWATCH_UI_OPEN="1", AIRWATCH_UI_PASSWORD="", AIRWATCH_UNREAD_RETRY_S="0.5",
+                PYTHONDONTWRITEBYTECODE="1",
+                HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")  # no vendor downloads
+    _env.pop("AIRWATCH_DB", None)
+    _p = subprocess.Popen([sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "receiver.py")],
+                          env=_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    _up = False
+    for _ in range(100):
+        if _p.poll() is not None:
+            raise AssertionError("the receiver stopped:\n" + _p.stdout.read())
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{_port}/healthz", timeout=1).read()
+            _up = True
+            break
+        except Exception:
+            _tm.sleep(0.1)
+    assert _up, "the receiver did not start"
+    os.rmdir(os.path.join(_day, "000001_drive1000007_marks.log"))
+    with open(os.path.join(_day, "000001_drive1000007_marks.log"), "w") as f:
+        f.write('#MARK drive=1000007 mark=1 saw=POLICE type=DURING_ALERT uptime=900s heard=1 obs_dropped=0 '
+                'time=2026-12-16T12:00:00Z lat=40.50000 lon=-75.50000 mph=30 alerting=LOW lead="Motorola Sol BLE"\n'
+                'WIFI 00:11:22:33:44:55 frames=BR ch=6 rssi=-70 secs=5 ago=500ms first=20000ms ssid="Depot-Router-01"\n')
+    _got = False
+    for _ in range(150):                                          # a retry round runs every 0.5 s
+        _c = _sq3.connect(os.path.join(d, "airwatch.db"), timeout=5)
+        try:
+            _got = bool(_c.execute("SELECT 1 FROM marks WHERE drive=1000007").fetchone())
+        finally:
+            _c.close()
+        if _got:
+            break
+        _tm.sleep(0.1)
+    _p.send_signal(signal.SIGTERM)
+    _out = _p.communicate(timeout=10)[0]
+    assert _got, "the upload that could not be read was never tried again:\n" + _out
+    assert "could not read" in _out and "read the upload that could not be read before" in _out, _out
+print("unread uploads: a file that could not be read at ingest is tried again in the background, not skipped for good")

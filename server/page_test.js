@@ -56,7 +56,7 @@ const ctx = {
   },
 };
 vm.createContext(ctx);
-vm.runInContext(script + "\n;globalThis.page={LOADERS,spotTag,summaryLine};", ctx);
+vm.runInContext(script + "\n;globalThis.page={LOADERS,spotTag,summaryLine,get};", ctx);
 
 // What a person reads: tags (and their attributes: links and data-v carry the internal number) taken out.
 const text = h => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
@@ -96,5 +96,36 @@ const text = h => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   shown.length = 0;
   await run("driveView()");
   assert(shown.join(" ").includes('data-d="9"'), "Drives list lacks the drive Home announced");
+  // (4) A request that fails says what the server answered, not just the address and the status
+  const realFetch = ctx.fetch;
+  ctx.fetch = async u => u.split("?")[0] === "api/quiet"
+    ? { ok: false, status: 400, text: async () => "need drive and mark (whole numbers)" } : realFetch(u);
+  const said = await run('page.get("api/quiet").then(() => "no error", e => e.message)');
+  assert.strictEqual(said, "need drive and mark (whole numbers)", "get() must show the server's error text");
+  // (3) One part of Home failing must not blank the page: the rest stays, the failed part is named
+  ctx.fetch = async u => u.split("?")[0] === "api/arrivals"
+    ? { ok: false, status: 500, text: async () => "board busy" } : realFetch(u);
+  shown.length = 0;
+  await run("LOADERS.home()");
+  const home = shown.join(" ");
+  assert(home.includes("Could not load: arrivals"), "Home does not name the part that failed");
+  assert(home.includes("<span>drives</span>"), "Home lost the parts that loaded");
+  // ... whichever part it is, and it never says "all good" about what it could not ask
+  for (const [bad, name] of [["api/summary", "totals"], ["api/firmware", "firmware"], ["api/drops", "capture health"], ["api/resets", "crashes"],
+    ["api/homelog", "home Wi-Fi log"], ["api/drives", "drives"], ["api/marks", "marks"], ["api/fixed", "stationary routers"], ["api/quiet", "quiet list"],
+    ["api/autoquiet", "automatic quieting"], ["api/finder", "signature finder"], ["api/arrivals", "arrivals"]]) {
+    ctx.fetch = async u => u.split("?")[0] === bad ? { ok: false, status: 500, text: async () => "" } : realFetch(u);
+    shown.length = 0;
+    await run("LOADERS.home()");
+    assert(shown.join(" ").includes("Could not load: " + name + "."), bad + ": not named");
+    if (["firmware", "drops", "resets", "homelog", "arrivals"].some(x => bad === "api/" + x))
+      assert(!shown.join(" ").includes("all good"), bad + ": 'all good' without having asked");
+  }
+  // when every part fails, Home fails as before (show() says so)
+  ctx.fetch = async () => ({ ok: false, status: 500, text: async () => "down" });
+  let threw = null;
+  try { await run("LOADERS.home()"); } catch (e) { threw = e; }
+  assert(threw, "Home should fail when every part fails");
+  ctx.fetch = realFetch;
   console.log("review page, two cars: drives shown by car and own number");
 })().catch(e => { console.error(e.message); process.exit(1); });

@@ -3,6 +3,12 @@
 # contains your Wi-Fi and web passwords, so it is made on your own machine).
 name: Firmware build check
 
+# A newer push cancels an older run of this workflow on the same branch: the
+# newest code is the one worth compiling.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     paths:

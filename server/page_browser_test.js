@@ -336,6 +336,68 @@ async function withoutMaps() {
   await page.context().close();
 }
 
+// Search finds the words on the screen (a car's name, a kind's word, a tier's word), the search box
+// clears when a drive opens, and the new-marks notice survives opening Drives (#2, #5).
+async function searchAndSeen() {
+  await uploadDrive(63, "accord");                     // another car's drive 63, shown "Accord 63"
+  const page = await open("phone"), tab = t => page.locator(`#nav [data-t=${t}]`).click();
+  const subview = async v => { const t = { journal: "analysis", finder: "analysis" }[v] || v;
+    await page.locator(`#nav [data-t=${t}]`).click();
+    if (v !== t) await page.locator(`#t-${t} .subnav [data-v=${v}]`).click(); };
+  const indexed = async (d, mark) => {   // the upload is indexed before the page looks (ingestion is in the background)
+    for (let i = 0; i < 150; i++) {
+      const [ds, ms] = await Promise.all([fetch(`${base}/api/drives`).then(r => r.json()), fetch(`${base}/api/marks`).then(r => r.json())]);
+      if (ds.some(x => x.drive === d) && (!mark || ms.some(m => m.drive === d))) return;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error(`drive ${d} never showed up in api/drives${mark ? " or api/marks" : ""}`);
+  };
+  await indexed(3000063, true);                        // the upload is indexed before the page looks
+  await go(page, "home");                              // first look: the marks already here count as seen
+  await page.locator("#home .stats").waitFor();
+  await tab("drives");                                 // ... and the drives list marks the drives seen
+  await has(page, "#drives tr[data-d]", "Accord 63");
+  await uploadDrive(7);
+  await indexed(7, true);
+  await page.evaluate(() => { delete loaded.home; });
+  await tab("home");
+  await has(page, "#home .need", "1 new drive");
+  await has(page, "#home .need", "2 new marks");       // each upload presses two marks: one confirmed, one "nothing there"
+  await page.evaluate(() => { delete loaded.home; delete loaded.drives; DRV = null; });   // as a refresh would
+  await tab("drives");                                 // opening the list marks the drives seen...
+  await has(page, "#drives tr[data-d]", "Accord 63");
+  await page.evaluate(() => document.querySelector("#home .card").setAttribute("data-old", "1"));
+  await page.evaluate(() => { delete loaded.home; });
+  await tab("home");
+  await page.waitForFunction(() => !document.querySelector("#home .card[data-old]"));   // the drawn-again Home, not the one still on screen
+  await has(page, "#home .need", "2 new marks");       // ...but not the marks: the notice stays
+  assert.strictEqual(await page.locator("#home .need").filter({ hasText: "new drive" }).count(), 0,
+    "the new-drive notice should be gone once the drives were opened");
+  // the search box finds what is on screen, in the lists that kept their own filter
+  await subview("journal");
+  await page.locator("#gq").fill("accord");
+  await has(page, "#jt tr", "Accord drive 63");
+  await page.locator("#gq").fill("police");
+  await has(page, "#jt tr", "Axon Body Cam");          // the row's word for a HIGH alert
+  await page.locator("#gq").fill("");
+  await tab("marks");
+  await page.locator("#gq").fill("accord");
+  await has(page, "#mt tr", "Accord drive 63");
+  await page.locator("#gq").fill("");
+  await subview("finder");
+  await page.locator("#gq").fill("accord");
+  await has(page, "#fb tr", "Accord 63");
+  await page.locator("#gq").fill("");
+  // and a search typed for the drives list does not follow into a drive
+  await tab("drives");
+  await page.locator("#gq").fill("accord");
+  await page.locator("#drives tr[data-d]").filter({ hasText: "Accord" }).first().click();
+  await has(page, "#drives .card", "Accord drive 63");
+  assert.strictEqual(await page.locator("#gq").inputValue(), "", "the search box should clear when a drive opens");
+  noErrors(page, "search and seen");
+  await page.context().close();
+}
+
 (async () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "airwatch-page-"));
   let failed = 0;
@@ -347,6 +409,7 @@ async function withoutMaps() {
     for (const [name, check] of [["views fit, phone", () => views("phone")], ["views fit, desktop", () => views("desktop")],
                                  ["controls, phone", () => controls("phone")], ["controls, desktop", () => controls("desktop")],
                                  ["changes are saved", changes], ["uploads while the page is open", newUploads],
+                                 ["search and seen", searchAndSeen],
                                  ["no map library", withoutMaps]]) {
       try { await check(); console.log("ok    " + name); }
       catch (e) { failed++; console.error(`FAIL  ${name}\n${e.stack}`); }

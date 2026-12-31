@@ -27,6 +27,7 @@ Standard library only. Settings come from environment variables:
                         under it). An address, localhost, a name without a dot ("nas") and
                         names ending in .local, .lan, .home.arpa or .internal always work.
   AIRWATCH_TZ           time zone for everything shown (default America/New_York)
+  AIRWATCH_UNREAD_RETRY_S  how often an upload that could not be indexed is tried again (default 300)
 """
 import base64
 import datetime
@@ -38,6 +39,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import tempfile
 import threading
@@ -874,6 +876,30 @@ def _quiet_build():
         with _quiet_cv:
             _quiet["building"] = False
             _quiet_cv.notify_all()
+
+
+# ---- uploads that could not be indexed, tried again ----
+# The board deletes its copy once an upload is answered, so the file saved
+# here is all there is of it. One that could not be read at ingest (a disk
+# hiccup, an index rebuilt under it) used to wait for the next start; it is
+# tried again in the background instead. A file that reads now is in, and one
+# that still cannot stays named on the page.
+UNREAD_RETRY_S = float(os.environ.get("AIRWATCH_UNREAD_RETRY_S", "300"))
+
+
+def unread_retry():
+    """One round: try every upload listed as unread again. ingest() logs the
+    first failure of a file only, so rounds do not fill the log."""
+    for path in list(STORE.unread):
+        STORE.ingest(path)
+        if path not in STORE.unread:
+            log(f"index: read the upload that could not be read before: {path}")
+
+
+def unread_retry_forever():
+    while True:
+        time.sleep(UNREAD_RETRY_S)
+        unread_retry()
 
 
 def le_sites_list():
@@ -1831,6 +1857,7 @@ if __name__ == "__main__":
     STORE = Store(DATA, vendors, log)
     STORE.ingest_all()
     quiet_build_soon()                      # the board's quiet list, ready before it asks
+    threading.Thread(target=unread_retry_forever, daemon=True).start()   # unread uploads, tried again
     # vendor lists: refresh in the background (monthly), never blocks uploads
     threading.Thread(target=vendors.refresh_forever, daemon=True).start()
     log(f"listening on port {PORT}, saving to {DATA} (token: {len(TOKEN)} characters, review page: "
@@ -1839,4 +1866,22 @@ if __name__ == "__main__":
         log("the open review page answers to addresses, localhost, names without a dot and .local / .lan names"
             + (f", and to {', '.join(sorted(HOSTS))} (AIRWATCH_HOSTS)" if HOSTS else
                "; for any other name set AIRWATCH_HOSTS"))
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+
+    def _term(signum, frame):
+        # docker stop sends SIGTERM. The handler runs on the main thread, which
+        # is inside serve_forever: asking that loop to stop from here would wait
+        # for it while it waits for this. A second thread does the asking.
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _term)
+    srv.serve_forever()
+    # Stopped: finish what is being indexed (an upload is acknowledged to the
+    # board before its file is indexed), then close the listening socket and
+    # go. Docker waits 10 s before it kills; the index is a small piece of that.
+    # The store holds no connection of its own to close (each ask opens one and
+    # closes it), and the vendor and quiet-list threads are daemons.
+    if not STORE.wait_idle(8):
+        log("stopped with an upload still being indexed")
+    srv.server_close()
+    log("stopped")

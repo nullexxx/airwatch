@@ -4,6 +4,12 @@
 # your own server, never here.
 name: Builder image
 
+# A newer push cancels an older run of this workflow on the same branch: the
+# newest code is the one worth building and publishing.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]

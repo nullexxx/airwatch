@@ -323,6 +323,13 @@ def _epoch(iso):
         return None
 
 
+def _like(text):
+    """A LIKE fragment matching the text itself, with the LIKE wildcards (%) and
+    (_) escaped so a device name or address containing them is searched for as
+    written, not as a pattern. Pair with ESCAPE '\\' in the query."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def newest_key(when, time, drive, within):
     """Sort key, biggest = newest. when: Store.drive_when(); time: the record's
     own clock time, if it has one; within: its place in its drive."""
@@ -2210,11 +2217,12 @@ class Store:
                 where.append("mac = ?")
                 args.append(m)
             else:                                   # a prefix: "00:30:44" (a maker), or part of one
-                where.append("mac LIKE ?")
-                args.append(m + "%")
+                where.append("mac LIKE ? ESCAPE '\\'")
+                args.append(_like(m) + "%")
         if q:
-            where.append("(ssid LIKE ? OR name LIKE ? OR probes LIKE ? OR joined LIKE ? OR wps LIKE ?)")
-            args += [f"%{q}%"] * 5
+            where.append("(ssid LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' OR probes LIKE ? ESCAPE '\\'"
+                         " OR joined LIKE ? ESCAPE '\\' OR wps LIKE ? ESCAPE '\\')")
+            args += [f"%{_like(q)}%"] * 5
         return (" WHERE " + " AND ".join(where) if where else ""), args
 
     def seen_totals(self, drive=None, mac=None, q=None):
@@ -3445,8 +3453,9 @@ class Store:
                 "silent_hits": newest_of_each_car(silent_hits, when),
                 "miss_why": why,
                 "nothing": tot["nothing"], "false": tot["false"], "quiet": tot["quiet"],
-                "false_rate": pct(tot["false"], tot["nothing"]),
-                "by_setup": [dict(setup=k, hit_rate=pct(v["hit"], v["police"]), false_rate=pct(v["false"], v["nothing"]), **v)
+                # no false_rate: "nothing there" presses are usually made during an alert,
+                # so the ratio reads false alarms out of presses that were not false alarms
+                "by_setup": [dict(setup=k, hit_rate=pct(v["hit"], v["police"]), **v)
                              for k, v in sorted(by_setup.items(), key=lambda kv: -(kv[1]["police"] + kv[1]["nothing"]))],
                 "hits_by_band": by_band,
                 "delay": {"drives": with_record, "by_band": {k: spread(v) for k, v in sorted(delays.items())}},
@@ -3541,13 +3550,20 @@ class Store:
     def drives(self):
         """One row per drive: first / last time anything was logged (marks, background
         samples, alerts), and how many marks, alerts and samples."""
+        # The full record's drives and their clock times, from the two cached maps
+        # (the drive list asks for them on every page load): no scan of the record
+        # here that is not already paid for. Asked before opening a connection of my own.
+        seen = self.seen_counts()
+        spans, _ = self._drive_spans()
         with self.db() as c:
             rows = [dict(r) for r in c.execute(
                 "SELECT drive, MIN(time) AS first, MAX(time) AS last, COUNT(*) AS n, SUM(kind='m') AS marks, "
                 "SUM(kind='a') AS alerts, SUM(kind='s') AS samples FROM ("
                 " SELECT drive, time, CASE WHEN saw IS 'AUTO' THEN 's' ELSE 'm' END AS kind FROM marks"
                 " UNION ALL SELECT drive, time, 'a' FROM alerts"
-                ") GROUP BY drive HAVING SUM(kind IN ('m','a')) > 0 ORDER BY drive DESC")]
+                # a drive the board only sampled (no press, no alert) is a drive too, so
+                # 's' counts here: it is listed, with its samples, not left out
+                ") GROUP BY drive HAVING SUM(kind IN ('m','a','s')) > 0 ORDER BY drive DESC")]
             # What the drive list shows of each: its alerts by tier and what its marks
             # said. The page used to download the whole journal and every mark for it.
             tiers, kinds = {}, {}
@@ -3555,7 +3571,17 @@ class Store:
                 tiers.setdefault(r["drive"], {})[r["tier"] or ""] = r["n"]
             for m in self._marks(c):
                 kinds.setdefault(m["drive"], []).append(m["kind"])
-        seen = self.seen_counts()
+            # ... and a drive known only from the full record (no mark, no alert, not even
+            # a sample): list it from the seen stays, timed by the first and last of them
+            # (a drive the board had no clock on is listed too, with no time: the page
+            # says "no GPS time", and its place among its car's goes by its upload)
+            have = {r["drive"] for r in rows}
+            for drive in seen:
+                if drive not in have:
+                    f, l = spans.get(drive, (None, None))
+                    rows.append({"drive": drive, "first": _iso(f, 0), "last": _iso(l, 0),
+                                 "n": 0, "marks": 0, "alerts": 0, "samples": 0})
+            rows.sort(key=lambda r: -r["drive"])
         for r in rows:            # the full record (newer boards): how many devices the drive passed
             s = seen.get(r["drive"])
             r["seen_stays"], r["seen_devices"] = (s["stays"], s["devices"]) if s else (None, None)

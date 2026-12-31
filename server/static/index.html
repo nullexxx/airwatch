@@ -97,7 +97,7 @@ const $=s=>document.querySelector(s);
 // Distances are kept in metres; shown in feet (short) or miles.
 const dist=m=>m==null||m===""?"":(m<322?Math.round(m*3.28084/10)*10+" ft":(m/1609.34).toFixed(1)+" mi");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const get=async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+": "+r.status);return r.json()};
+const get=async u=>{const r=await fetch(u);if(!r.ok){const t=(await r.text()).trim();throw new Error((t?t.slice(0,200):u+": "+r.status))}return r.json()};
 const post=async(u,body)=>{const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-AirWatch":"1"},body:JSON.stringify(body)});
  if(!r.ok)throw new Error(await r.text());return r.json()};
 // Same rule as the board's macsAreSiblings(): another radio of the same router.
@@ -153,6 +153,14 @@ const seenMap=()=>{try{const m=JSON.parse(store.get("aw_seen_map")||"null");if(m
   const old=+(store.get("aw_seen_drive")||0);return old?{"0":old}:{}};
 const isNewDrive=(n,m)=>{const k=Math.floor(+n/CAR_SPAN);return m[k]!=null?+n>m[k]:Object.keys(m).length>0};
 const markAllSeen=ds=>{const m=seenMap();ds.forEach(d=>{const k=Math.floor(d.drive/CAR_SPAN);m[k]=Math.max(m[k]||0,d.drive)});store.set("aw_seen_map",JSON.stringify(m))};
+// Marks are kept seen apart from drives: opening the Drives list must not hide the new-marks notice
+// before the marks themselves have been looked at (opening Marks does). Seen = the newest mark per car,
+// by drive and press: the database's own ids change when the server builds its index again.
+// The first Home after this change (no aw_seen_marks yet) takes the marks already there as seen.
+const markNo=m=>m.drive*10000+(m.mark||0);
+const seenMarkMap=()=>{try{return JSON.parse(store.get("aw_seen_marks")||"null")}catch(e){return null}};
+const isNewMark=(m,mm)=>{const k=Math.floor(m.drive/CAR_SPAN);return mm[k]!=null?markNo(m)>mm[k]:true};
+const markAllMarksSeen=ms=>{const s=seenMarkMap()||{};ms.forEach(m=>{const k=Math.floor(m.drive/CAR_SPAN);s[k]=Math.max(s[k]||0,markNo(m))});store.set("aw_seen_marks",JSON.stringify(s))};
 // Click a column header to sort (numbers numerically, everything else as text).
 document.addEventListener("click",e=>{const th=e.target.closest("th.s");if(!th)return;const tb=th.closest("table").tBodies[0];
   const i=[...th.parentNode.children].indexOf(th),asc=!th.classList.contains("asc");
@@ -294,18 +302,31 @@ function toggleMark(tbody,cols){tbody.addEventListener("click",async e=>{const t
 const LOADERS={
 // ---------------- Home: what needs you, then the totals ----------------
 async home(){
-  const [s,fw,dr,rs,hl,ds,ms,fx,q,aq,fd,ar]=await Promise.all([get("api/summary"),get("api/firmware"),get("api/drops"),get("api/resets"),get("api/homelog"),
-    get("api/drives"),get("api/marks"),get("api/fixed"),get("api/quiet"),get("api/autoquiet"),get("api/finder"),get("api/arrivals")]);
+  // One part failing must not blank the page: show what loaded, say which part failed;
+  // only when every part fails does the whole view fall back to its error line.
+  const parts=[["totals","api/summary"],["firmware","api/firmware"],["capture health","api/drops"],["crashes","api/resets"],["home Wi-Fi log","api/homelog"],
+   ["drives","api/drives"],["marks","api/marks"],["stationary routers","api/fixed"],["quiet list","api/quiet"],["automatic quieting","api/autoquiet"],["signature finder","api/finder"],["arrivals","api/arrivals"]];
+  const res=await Promise.allSettled(parts.map(([,u])=>get(u)));
+  const bad=parts.filter((_,i)=>res[i].status==="rejected").map(([n])=>n);
+  if(bad.length===parts.length)throw res[0].reason;
+  const got=(...is)=>is.every(i=>res[i].status==="fulfilled"),v=(i,d)=>got(i)?res[i].value:d;
+  const [s,fw,dr,rs,hl,ds,ms,fx,q,aq,fd,ar]=[v(0,{by_kind:{},unread:[],samples:0,drives:"–",marks:"–",alerts:"–",files:0,vendors_loaded:true}),
+   v(1,{}),v(2,[]),v(3,[]),v(4,[]),v(5,[]),v(6,[]),v(7,[]),v(8,[]),v(9,{auto:[],keep:[]}),v(10,{candidates:[]}),v(11,[])];
   // Drives and Marks are drawn once, and what follows links to them: have them asked for again when
   // this answer holds something theirs lacks. The car list too: it can be a new car's first upload.
-  if(DRV&&JSON.stringify(DRV.ds)!==JSON.stringify(ds))DRV=null;
-  // ... but not over a note typed there and not yet saved
-  const typing=[...document.querySelectorAll("#marks .fixtext")].some(t=>t.value.trim());
-  if(marksDrawn!==null&&marksDrawn!==JSON.stringify(ms)&&!typing)delete loaded.marks;
+  if(got(5,6)){
+   if(DRV&&JSON.stringify(DRV.ds)!==JSON.stringify(ds))DRV=null;
+   // ... but not over a note typed there and not yet saved
+   const typing=[...document.querySelectorAll("#marks .fixtext")].some(t=>t.value.trim());
+   if(marksDrawn!==null&&marksDrawn!==JSON.stringify(ms)&&!typing)delete loaded.marks;
+  }
   if([...ds,...ms].some(x=>!CARS.some(c=>c.index===Math.floor(x.drive/CAR_SPAN))))await get("api/cars").then(c=>{CARS=c}).catch(()=>{});
   const sm=seenMap(),k=s.by_kind||{},seen=Object.keys(sm).length,newest=ds.length?ds[0].drive:0;
-  const newDrives=ds.filter(d=>isNewDrive(d.drive,sm)),newMarks=ms.filter(m=>isNewDrive(m.drive,sm));
+  if(seenMarkMap()==null&&ms.length)markAllMarksSeen(ms);
+  const smm=seenMarkMap()||{};
+  const newDrives=ds.filter(d=>isNewDrive(d.drive,sm)),newMarks=ms.filter(m=>isNewMark(m,smm));
   const needs=[];const add=(ic,cls,html,go,label)=>needs.push(`<div class="need"><span class="ic ${cls}">${ic}</span><span class="tx">${html}</span>${go?`<a class="go" href="#${go}">${label||"open"} →</a>`:""}</div>`);
+  if(bad.length)add("!","warn",`Could not load: ${bad.join(", ")}. The rest is below; refresh to try again.`);
   // drives and marks since you last looked
   if(!seen)add("●","","Welcome: everything below is new to this browser.","drives","drives");
   else if(newDrives.length)add("●","",`<b>${newDrives.length} new drive${newDrives.length>1?"s":""}</b> since you last looked (${newDrives.slice(0,6).map(d=>DNum(d.drive)).join(", ")}${newDrives.length>6?" …":""}).`,"drives","drives");
@@ -314,7 +335,7 @@ async home(){
   // routers
   const quiet=new Set(q.map(e=>e.mac)),auto=new Set(aq.auto.map(e=>e.mac)),kept=new Set(aq.keep);
   const ready=fx.filter(e=>e.stationary&&!quiet.has(e.mac)&&!auto.has(e.mac)&&!kept.has(e.mac)&&!e.at_police&&e.near_police_m==null&&!q.some(x=>sib(x.mac,e.mac)));
-  if(ready.length)add("◎","warn",`<b>${ready.length} stationary router${ready.length>1?"s":""}</b> you could quiet: ${ready.slice(0,4).map(e=>esc(e.ssid||e.label||e.mac)).join(", ")}${ready.length>4?" …":""}.`,"fixed","routers");
+  if(ready.length&&got(8,9))add("◎","warn",`<b>${ready.length} stationary router${ready.length>1?"s":""}</b> you could quiet: ${ready.slice(0,4).map(e=>esc(e.ssid||e.label||e.mac)).join(", ")}${ready.length>4?" …":""}.`,"fixed","routers");
   if(aq.auto.length)add("◎","",`${aq.auto.length} router${aq.auto.length>1?"s":""} quieting themselves (stationary MAYBE): ${aq.auto.slice(0,4).map(e=>esc(e.ssid||e.label||e.mac)).join(", ")}${aq.auto.length>4?" …":""}.`,"fixed","review");
   // signature candidates
   // worth a look: at police sightings in 2+ places on 3+ drives, never anywhere else, not alerting yet
@@ -324,7 +345,7 @@ async home(){
   // board health: only when something is wrong
   const probs=boardProblems(fw,dr,rs,hl,ar);
   if(probs.length)probs.forEach(p=>add(p.bad?"!":"•",p.bad?"bad":"warn",p.html,"board","board"));
-  else add("✓","ok",`Board: all good (${fwCurrent(fw)?"firmware current, ":""}${noTrouble(dr,rs,hl,ar)}).`,"board","board");
+  else if(got(1,2,3,4,11))add("✓","ok",`Board: all good (${fwCurrent(fw)?"firmware current, ":""}${noTrouble(dr,rs,hl,ar)}).`,"board","board");
   // an upload the board has already deleted its copy of, that is not in any view here
   if((s.unread||[]).length)add("!","bad",`<b>${s.unread.length} upload file${s.unread.length>1?"s":""} could not be read</b> into the index, so ${s.unread.length>1?"they are":"it is"} missing from every view (the file${s.unread.length>1?"s are":" is"} kept; the server log says why): ${s.unread.slice(0,3).map(esc).join(", ")}${s.unread.length>3?" …":""}.`,"board","board");
   const sd=s.samples||0;
@@ -342,8 +363,8 @@ async home(){
    (${s.files} files so far${s.vendors_loaded?"":"; vendor names are still downloading"}). <b>Drives</b> shows each drive on a map with what alerted, in order;
    <b>Marks</b> are your button presses; <b>Analysis</b> compares what was heard where you saw police with everywhere else; <b>Routers</b> lists things that alert in
    the same spot every time; <b>Board</b> is the device's own health; <b>Export</b> makes one file to drop into a chat. Raw uploads: <a href="files">files</a>.`)}
-   <span class="msg">Newest drive: ${newest?`<a href="#drives/${newest}">${DN(newest)}</a>, ${when(ds[0].first)}`:"none yet"}.</span></div>`;
-  const b=$("#seenall");if(b)b.onclick=()=>{markAllSeen(ds);delete loaded.home;show("home")};
+   <span class="msg">Newest drive: ${newest?`<a href="#drives/${newest}">${DN(newest)}</a>, ${when(ds[0].first)}`:got(5)?"none yet":"could not be loaded"}.</span></div>`;
+  const b=$("#seenall");if(b)b.onclick=()=>{markAllSeen(ds);markAllMarksSeen(ms);delete loaded.home;show("home")};
 },
 // ---------------- Board: firmware, syncs, crashes, capture health ----------------
 async board(){
@@ -440,7 +461,8 @@ async marks(){
   const ms=await get("api/marks");marksDrawn=JSON.stringify(ms);
   $("#marks").innerHTML=`<input type="search" class="tabq" id="mq"><p class="msg">${ms.length} marks, newest first. Tap one to see everything heard, fix a mis-tap or add a note.</p>
   <div class="scroll"><table><thead><tr><th>Mark</th><th>When</th><th>Kind</th><th>Alerting</th><th>Speed</th><th></th></tr></thead><tbody id="mt"></tbody></table></div>`;
-  const idx=ms.map(m=>[m,JSON.stringify(m).toLowerCase()]);
+  markAllMarksSeen(ms);
+  const idx=ms.map(m=>[m,`${JSON.stringify(m)} ${DNum(m.drive)} ${DNC(m.drive)} ${m.mark}${m.followup_of?" follow-up":""} ${when(m.time)} ${KIND[m.kind]||m.kind||""} ${(m.alert_lines||[]).map(a=>`${TIERW[a.tier]||a.tier||""} ${a.label||""} ${a.ssid||""}`).join(" ")} ${m.mph!=null?Math.round(m.mph)+" mph":""}`.toLowerCase()]);
   const draw=()=>{const q=$("#mq").value.toLowerCase();$("#mt").innerHTML=idx.filter(([m,t])=>!q||t.includes(q)).map(([m])=>markRow(m)).join("")};
   $("#mq").oninput=draw;draw();toggleMark($("#mt"),6);
 },
@@ -534,7 +556,7 @@ async finder(){
    <div class="scroll"><table><thead><tr><th class="s">Score</th><th class="s">Kind</th><th class="s">Value</th><th class="s">Police places</th><th class="s">Police drives</th>
    <th class="s">Elsewhere</th><th class="s">Lift</th><th class="s" title="Different addresses that showed it; random ones can be the same device">Addresses</th><th>Suggested signature</th></tr></thead><tbody id="fb"></tbody></table></div>`;
   const draw=()=>{const q=$("#fq").value.toLowerCase(),t=$("#ft").value,hc=$("#fn").checked,mp=$("#fm").checked,nc=$("#fc").checked;
-   const rows=f.candidates.filter(c=>(!t||c.type===t)&&(!hc||!c.caught)&&(!mp||c.own_places>1)&&(!nc||c.common!=="consumer")&&(!q||JSON.stringify(c).toLowerCase().includes(q)));
+   const rows=f.candidates.filter(c=>(!t||c.type===t)&&(!hc||!c.caught)&&(!mp||c.own_places>1)&&(!nc||c.common!=="consumer")&&(!q||`${JSON.stringify(c)} ${c.score} ${c.type} ${c.value} ${c.label||""} ${c.drives.map(DNum).join(" ")} ${c.examples.map(x=>`${x.mac} ${x.rssi??""} ${DNum(x.drive)}`).join(" ")} ${c.suggest||""}`.toLowerCase().includes(q)));
    $("#fb").innerHTML=rows.map(c=>`<tr><td title="How it was heard at the sightings (signal, how near the press): ${c.quality??""} of 1 - the score is multiplied by 0.5 to 1.5 for it">${c.score}<div class="msg">q ${c.quality??""}</div></td><td>${esc(c.type)}</td><td><b>${esc(c.value)}</b>${c.label?`<div class="msg">${esc(c.label)}</div>`:""}
     ${c.caught?'<div class="t-LOW">already caught</div>':""}${c.early?'<div class="msg" title="Seen on fewer than 3 different drives: could still be coincidence">too early (fewer than 3 drives)</div>':""}${c.common?`<div><span class="tag" style="background:${c.common==="car"?"var(--echo)":"var(--none)"}" title="${esc(c.common_why||"")}">${c.common==="car"?"car":"common consumer"}</span></div>`:""}<div class="mac">${c.examples.map(x=>`${esc(x.mac)} ${x.rssi??""} (${DNum(x.drive)}·${x.mark})`).join("<br>")}</div></td>
     <td data-v="${c.own_places}" title="Separate places where you saw police and this was heard, on a device that is not always there (one device on one drive counts once: it came along with you). The second line: how often it was heard on drives past those same places with no police marked">${c.own_places} of ${c.places_of}${c.own_places<c.places?`<div class="t-LOW">+ ${c.places-c.own_places} not counted: always there, or came along with you</div>`:""}<div class="msg">there without police: ${c.here_hits} of ${c.here_of}</div></td><td data-v="${c.drives.length}">${c.drives.map(DNum).join(", ")}</td><td data-v="${c.base_hits}" title="${c.base_of!=null&&c.base_of!==f.baseline_snapshots?"Phone-type Bluetooth: compared with other marks only (the board leaves phone adverts out of background samples)":""}">${c.base_hits} of ${c.base_of??f.baseline_snapshots}${c.nothing_marks?`<div class="t-LOW">${c.nothing_marks} "nothing there"</div>`:""}</td><td>${c.lift}</td><td data-v="${c.devices+(c.random_addresses||0)}">${c.devices}${c.random_addresses?` <span class="msg" title="Random addresses: phones and hotspots make these up and change them, so they can be fewer devices">+ ${c.random_addresses} random</span>`:""}</td>
@@ -564,7 +586,7 @@ async journal(){
    ${j.frequent.map(f=>`<tr><td>${esc(f.label||"")} ${f.ssid?`"${esc(f.ssid)}"`:""}<div class="mac">${esc(f.mac)}</div></td><td>${vend(f.vendor)}</td>
    <td>${f.alerts}</td><td>${f.drives}</td><td>${f.best??""}</td><td>${when(f.last)}</td></tr>`).join("")||'<tr><td colspan="6" class="msg">Nothing yet.</td></tr>'}</tbody></table></div></div>
    <input type="search" class="tabq" id="jq"><p class="msg">Every alert, newest first. Click a column to sort, or a row to see its signal over time.</p><div class="scroll"><table><thead><tr>${JHEAD}</tr></thead><tbody id="jt"></tbody></table></div>`;
-  const idx=j.alerts.map((a,i)=>[a,i,JSON.stringify(a).toLowerCase()]);   // index + search text, once
+  const idx=j.alerts.map((a,i)=>[a,i,`${JSON.stringify(a)} ${when(a.time)} ${DN(a.drive)} ${clock(a.end)} ${TIERW[a.tier]||a.tier||""} ${a.label||""} ${a.ssid||""} ${a.src||""} ${a.mac||""} ${a.vendor||""} ${a.best??""} ${a.dur!=null?a.dur+" s":""} ${a.mph!=null?Math.round(a.mph)+" mph":""} ${a.moved!=null?dist(a.moved):""} ${a.ongoing?"cut short":""} ${a.ended||""}`.toLowerCase()]);   // index + the text you can see, once
   // 200 rows at a time (thousands of rows with sparklines stall a phone), search after a pause in typing
   let shown=200,timer=null,order=null;
   // sorting: the whole list (by the column's value), then the first rows shown; "show more" stays last
@@ -739,7 +761,8 @@ let viewSeq=0;
 // not in the functions: those are made again each time their tab is drawn.
 let btSeq=0,seenSeq=0;
 async function driveView(arg){
-  const el=$("#drives"),my=++viewSeq;driveOpen=arg||null;try{let {ds}=await driveData();
+  const el=$("#drives"),my=++viewSeq;driveOpen=arg||null;if(arg)$("#gq").value="";   // a search typed for a list must not carry into a drive
+  try{let {ds}=await driveData();
   if(my!==viewSeq)return;
   // Home and the other views fetch afresh, so they link to drives that came in after this list
   // did: look once more before saying "not found". The car list too: it can be a new car's first.

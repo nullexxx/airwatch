@@ -2142,6 +2142,9 @@ static uint8_t gearRole(const char* label) {
   // the unproven gear above (a camera role would revive the MAYBE heartbeat in
   // a cruiser cluster).
   if (strcmp(label, "Axon-net searcher?") == 0) return 0;
+  // Nor is a building's "Vista..." network or a Motorola-brand home gateway a
+  // police radio: next to any router they made a cruiser of a block of flats.
+  if (strcmp(label, "Motorola Vista") == 0 || strcmp(label, "Motorola Device HW") == 0) return 0;
   for (const GearRole& g : gearRoles)
     if (strstr(label, g.text)) return g.role;
   return 0;
@@ -2343,6 +2346,25 @@ static TrackedDevice* resolveDevice(const uint8_t mac[6], uint32_t now, bool& ne
 // it was the device's own (beacon / probe response), else nullptr.
 static bool macsAreSiblings(const uint8_t a[6], const uint8_t b[6]);
 
+// A device that beeped is silenced as a fleet's: what was held back because of
+// that beep, as its router's other radio or as one more of a crowd, is asked
+// about again as a new alert (announceDevice). A police car's could have stayed
+// silent behind a fire truck's. A beep held at a stop keeps its own rule.
+static void releaseHeldBy(const TrackedDevice& d, uint32_t now) {
+  if (!d.sounded) return;
+  const int kind = burstKind(d.label);
+  if (kind >= 0) burstMemory.r[kind].used = false;
+  for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
+    TrackedDevice& o = deviceCache[i];
+    if (&o == &d || !o.valid || o.suppressed || !o.hushed || (now - o.lastSeen) >= PRESENCE_TIMEOUT_MS) continue;
+    if ((o.hushWhy == HUSH_BURST && kind >= 0 && burstKind(o.label) == kind) ||
+        (o.hushWhy == HUSH_RADIO && macsAreSiblings(o.mac, d.mac))) {
+      o.hushed       = false;
+      o.soundPending = true;
+    }
+  }
+}
+
 // Silences one tracked device as a non-police fleet. If it had already
 // alerted, that alert goes into the journal first (marked ended=fleet), so
 // the review still shows what beeped and why it stopped.
@@ -2353,6 +2375,7 @@ static void silenceTracked(TrackedDevice& d, const char* reasonLabel, uint32_t n
     journalAlert(d, now, (now - d.lastSeen) < PRESENCE_TIMEOUT_MS, "fleet");
   }
 #endif
+  releaseHeldBy(d, now);          // (by its own label, before the fleet's replaces it)
   d.suppressed = true;
   d.tier       = TIER_NONE;
   if (reasonLabel) d.label = reasonLabel;
@@ -2670,6 +2693,11 @@ static void applyQuietCap(TrackedDevice& d, uint32_t now, bool site, bool fire =
 // (fireAskNote, airwatch_track.h).
 constexpr size_t FIRE_ASKERS = 32;
 static FireAsker fireAskers[FIRE_ASKERS] = {};
+// Scanners that searched for their shop's or uniform company's network
+// (storeScannerAsks): silent for the rest of the drive, not only while they say
+// so. A table of their own: a big store's would push the fire laptops out.
+constexpr size_t SHOP_SCANNERS = 32;
+static FireAsker shopScanners[SHOP_SCANNERS] = {};
 
 // A device searched for (or joined) such a network. If it is alerting already
 // it goes silent now; one silent for it that turns out to search for a police
@@ -5368,7 +5396,7 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
   s.rssi    = event.rssi;
   s.channel = event.channel;
   s.reasons = REASON_ECHO;
-  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
+  s.quiet = isQuietMac(mac, false) || fireAsks(shopScanners, SHOP_SCANNERS, mac);   // a reviewed fixed router: silent here too
   if (prefixMatch->category == CAT_HIGH_CONF) {
     // Traffic addressed to a police-specific device: MAYBE. Sent straight to an
     // Axon: POLICE (echoIsPolice, airwatch_sigs.h), unless it is quieted here.
@@ -5636,10 +5664,12 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
                         !(wpsMatch && wpsMatch->category == CAT_HIGH_CONF) &&
                         isQuietMac(event.addr2, true);
     s.site     = atSite;
+    if (event.frameType == WIFI_PKT_MGMT && (event.subtype == 0x04 || joinFrame) && prefixMatch2 &&
+        storeScannerAsks(prefixMatch2->label, ssidText))
+      fireAskNote(shopScanners, SHOP_SCANNERS, event.addr2, /*agency=*/false, now);
     s.quiet    = (isQuietSsid && s.ssidSeen) || isQuietMac(event.addr2, false) || atSite ||
                  dashcamV300(event.addr2, ssidMatch) || (s.ssidSeen && sonyTvWnc(prefixMatch2, ssidText)) ||
-                 (event.frameType == WIFI_PKT_MGMT && (event.subtype == 0x04 || joinFrame) && prefixMatch2 &&
-                  storeScannerAsks(prefixMatch2->label, ssidText));   // a shop's or uniform company's scanner
+                 fireAsks(shopScanners, SHOP_SCANNERS, event.addr2);   // a shop's or uniform company's scanner
     s.fire     = fireAsks(fireAskers, FIRE_ASKERS, event.addr2);   // the fire department's laptop: MAYBE stays silent
     s.ssid     = s.ssidSeen ? ssidText : nullptr;   // its own name, not one it is asking for
     // The name it asked for, or joined (association / reassociation request): the

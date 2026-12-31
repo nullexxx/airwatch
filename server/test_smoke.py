@@ -629,6 +629,22 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     except urllib.error.HTTPError as e:
         assert e.code == 400
 
+    # The second half of an answer is not held back until the board has confirmed the first
+    _nodelay = []
+    class _Asked(receiver.Handler):
+        def setup(self):
+            super().setup()
+            _nodelay.append(self.connection.getsockopt(_so.IPPROTO_TCP, _so.TCP_NODELAY))
+    _srv2 = receiver.ThreadingHTTPServer(("127.0.0.1", 0), _Asked)
+    threading.Thread(target=_srv2.serve_forever, daemon=True).start()
+    with _so.create_connection(("127.0.0.1", _srv2.server_port), timeout=5) as _ns:
+        _ns.sendall(b"GET /healthz HTTP/1.0\r\n\r\n")
+        _one = _ns.makefile("rb").read()
+    assert _one.startswith(b"HTTP/1.0 200") and _one.endswith(b"ok zlib zblocks seen"), _one
+    assert _nodelay and _nodelay[0], _nodelay
+    _srv2.shutdown()
+    _srv2.server_close()
+
     # logs the board keeps compressed (airwatch_zlog.h): frame "AZ" 1 0 + length + one zlib stream each.
     # The reply confirms the bytes as sent; they are saved unpacked. A damaged block is skipped
     # and the raw upload is kept beside the text.
@@ -690,6 +706,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     ar = _arr(12, "upload=800 bytes=50010 id=6000 left=0")
     assert len(ar) == 3 and ar[0]["update_ms"] == 8000 and ar[0]["big"] is None        # only the first said it
     assert "big" in a0 and a0["big"] is None and a0["left"] is None                         # an older board says nothing
+
+    # a newer board sends the upload's phase timings; an older one leaves them out (None)
+    q = urllib.request.Request(base + "/upload?kind=arrival&drive=13", method="POST", headers={"X-AirWatch-Token": "t0ken"},
+                               data=b"drive=13 heard_to_join_start=3100 join=900 fast=1 rssi=-61 ch=6 upload=5000 bytes=900000 small_ms=1200 big_ms=3800 big_bytes=850000 id=7000 left=0\n")
+    assert urllib.request.urlopen(q).read().startswith(b"OK ")
+    a13 = [a for a in json.loads(get("/api/arrivals")[1]) if a["drive"] == 13]
+    assert len(a13) == 1 and a13[0]["small_ms"] == 1200 and a13[0]["big_ms"] == 3800 and a13[0]["big_bytes"] == 850000
+    assert a0["small_ms"] is None and a0["big_ms"] is None and a0["big_bytes"] is None       # ...and the older one reads as missing
 
     # crash log upload, shown on the Overview
     req = urllib.request.Request(base + "/upload?kind=resets&drive=9", data=b"drive=9 time=2026-11-29T10:00:00Z POWER DIPPED (brownout)\n",

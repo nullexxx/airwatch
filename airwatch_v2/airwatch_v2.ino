@@ -8663,6 +8663,10 @@ static bool uploadSeen     = false;   // ... and takes the full record (kind=see
 // timeout, one after the other, with the detector and the button waiting.
 static bool receiverGone   = false;
 static void receiverAnswer(int code) { if (code < 0) receiverGone = true; }
+// A second try of a home upload goes through HTTPClient, one file at a time, as
+// all of them did before UploadXfer: slower, but no fault of the new sender can
+// keep the logs on the board.
+static bool uploadOldWay   = false;
 static bool receiverReachable() { return !receiverGone && WiFi.status() == WL_CONNECTED; }
 static bool uploadProbed   = false;   // it answered at all: only then is "no" an answer
 constexpr size_t COMPRESS_MIN_BYTES = 2048;
@@ -9086,8 +9090,8 @@ static bool uploadFile(const char* path, const char* kind, bool zblocks = false,
   // address the sender cannot use, keeps HTTPClient as it was.
   UploadXfer xfer;
   const char* encoding = z ? "zlib" : (zblocks ? "zblocks" : nullptr);
-  const bool own = from ? xfer.begin(url, encoding, from, z ? zLen : size)
-                        : xfer.begin(url, encoding, &src, z ? zLen : size);
+  const bool own = !uploadOldWay && (from ? xfer.begin(url, encoding, from, z ? zLen : size)
+                                          : xfer.begin(url, encoding, &src, z ? zLen : size));
   int code;
   String reply;
   if (own) {
@@ -9294,7 +9298,7 @@ static bool uploadSeenLog() {
   // Two pieces at once while they fit and no connection has failed; once one
   // has, the rest of this arrival goes one piece at a time (asking the
   // connection that failed again for every piece would only waste the try).
-  bool pairTry = true;
+  bool pairTry = !uploadOldWay;
   while (at < size) {
     File f = LittleFS.open(SEEN_Z_PENDING_PATH, FILE_READ);
     if (!f) return false;
@@ -9310,11 +9314,12 @@ static bool uploadSeenLog() {
       const size_t noted = uploadSeenPair(at, end, end2, size, &connDown);
       if (connDown) pairTry = false;     // a connection failed: the rest of this arrival goes one piece at a time
       if (noted != SIZE_MAX) {
-        if (noted <= at) return false;   // nothing at all went: the record is kept for next time
-        at = noted;                      // go on from here (gap-safe; a piece that went twice costs nothing)
-        continue;
+        if (noted > at) { at = noted; continue; }   // go on from here (gap-safe; a piece that went twice costs nothing)
+        // The first piece did not go. The receiver answered the second: a link that
+        // carries one connection and not two, so this one alone, below.
+        if (!connDown || !receiverReachable()) return false;   // kept for next time
       }
-      // Could not be attempted (PSRAM short): the one-piece send below, as before.
+      // (or it could not be attempted, PSRAM short: the one-piece send, as before)
     }
     char text[24];
     snprintf(text, sizeof(text), "full record %u%%", static_cast<unsigned>(static_cast<uint64_t>(at) * 100 / size));
@@ -9653,6 +9658,7 @@ static bool updateSigOk(FwMac& mac, const String& sent, const char* build) {
 // it. Any failure leaves this firmware running untouched. Returns whether the
 // question was answered (false: no answer, or the download was cut off).
 static void updateOwedSet(bool owed);
+static void smallLogsCutSet(bool cut);
 static bool checkForUpdate(uint32_t now) {
   if (!receiverReachable()) return false;
   String url = serverUrl("/firmware?have=");
@@ -9704,6 +9710,7 @@ static bool checkForUpdate(uint32_t now) {
   // Its turn is taken: a download the power cuts off every time must not go
   // before the full record at every arrival, or that would never be sent.
   updateOwedSet(false);
+  smallLogsCutSet(false);
   uploadPause();
   Update.onProgress([](size_t, size_t) { feedLoopWatchdog(); });
   const uint32_t dlStart = millis();
@@ -10176,6 +10183,21 @@ static void updateOwedSet(bool owed) {
   Preferences p;
   if (p.begin("homesync", false)) { p.putBool("owed", owed); p.end(); }
 }
+// The small logs were begun and never ended: the power went in those two seconds,
+// or sending them crashed the board. Then the update check goes before them: a
+// build that crashes there could otherwise only be replaced over USB.
+static bool smallLogsCut() {
+  Preferences p;
+  if (!p.begin("homesync", true)) return false;
+  const bool cut = p.getBool("cut", false);
+  p.end();
+  return cut;
+}
+static void smallLogsCutSet(bool cut) {
+  if (smallLogsCut() == cut) return;
+  Preferences p;
+  if (p.begin("homesync", false)) { p.putBool("cut", cut); p.end(); }
+}
 #endif
 
 // Joined at home: everything there is to send, then new firmware. The caller
@@ -10190,9 +10212,21 @@ static void homeSync(uint32_t now) {
   arrivalBigDone = false;
   syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
   wifiStayAwake(true);
+  uploadOldWay = homeSyncTries > 0;
+#if AUTO_UPDATE
+  bool checked = false;
+  if (smallLogsCut()) {
+    checked = checkForUpdate(millis());
+    uploadPause();                // a failed update switched Bluetooth back on
+  }
+  if (uploadHasNews()) smallLogsCutSet(true);
+#endif
   const uint32_t smallStart = millis();
   const bool uploaded = uploadOnArrival(now);
   arrivalSmallMs = millis() - smallStart;
+#if AUTO_UPDATE
+  smallLogsCutSet(false);
+#endif
   uint32_t upMs = millis() - upStart;
   const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
   if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
@@ -10215,12 +10249,16 @@ static void homeSync(uint32_t now) {
   // full record: a car whose power always goes there would otherwise never be
   // updated (drives 1000050 to 1000058, Dec 2026). A start at home has no logs
   // to send, so there it is only the update check.
+  if (checked) updateOwedSet(false);
   const bool checkFirst = updateOwed();
   if (!checkFirst) {
-    if (bigNext) updateOwedSet(true);
+    if (bigNext && !checked) updateOwedSet(true);
     sendFullRecord();
   }
-  if (checkForUpdate(millis())) updateOwedSet(false);   // restarts if there was one: what is left follows then
+  // It answered this arrival: an upload that failed must not cost the update check,
+  // which may be the only way to repair the upload.
+  if (uploadProbed) receiverGone = false;
+  if (!checked && checkForUpdate(millis())) updateOwedSet(false);   // restarts if there was one: what is left follows then
   uploadPause();                  // a failed update switched Bluetooth back on
   if (checkFirst) sendFullRecord();
 #else
@@ -10299,8 +10337,8 @@ static void maintTick(uint32_t now) {
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
         uploadBytesSent = 0;              // of this arrival, all its tries together
-        homeSync(now);
         homeSyncTries   = 0;
+        homeSync(now);
         homeSyncRetryAt = millis() + HOME_SYNC_RETRY_MS;
         maintLastRequestAt = millis();
 #endif

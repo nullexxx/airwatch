@@ -347,6 +347,9 @@
   #define AUTO_UPLOAD 1
   #include <HTTPClient.h>
   #include <miniz.h>            // the chip's ROM deflate (tdefl): compresses uploads, no code space
+  #include <lwip/sockets.h>     // send()/recv() with MSG_DONTWAIT: the upload sender's socket calls
+  #include <errno.h>            // EAGAIN / EWOULDBLOCK: "the buffer is full, carry on"
+  #include "airwatch_upload.h"  // the sender's parts that need no hardware (tested on a PC)
   #ifndef UPLOAD_TOKEN
     #define UPLOAD_TOKEN ""
   #endif
@@ -8660,6 +8663,10 @@ static bool uploadSeen     = false;   // ... and takes the full record (kind=see
 // timeout, one after the other, with the detector and the button waiting.
 static bool receiverGone   = false;
 static void receiverAnswer(int code) { if (code < 0) receiverGone = true; }
+// A second try of a home upload goes through HTTPClient, one file at a time, as
+// all of them did before UploadXfer: slower, but no fault of the new sender can
+// keep the logs on the board.
+static bool uploadOldWay   = false;
 static bool receiverReachable() { return !receiverGone && WiFi.status() == WL_CONNECTED; }
 static bool uploadProbed   = false;   // it answered at all: only then is "no" an answer
 constexpr size_t COMPRESS_MIN_BYTES = 2048;
@@ -8802,6 +8809,242 @@ static uint8_t* loadPiece(const char* path, size_t at, size_t len) {
   if (mem && got != len) { free(mem); mem = nullptr; }
   return mem;
 }
+
+// ---------------------------------------------------------------------------
+// One upload session: connect to the receiver, send the request head and body
+// without waiting, read the answer with its size limit. HTTPClient's write()
+// waited for the socket to take each piece before asking for the next, so
+// only a couple of packets were in flight and the upload crawled at 44-60 KB/s
+// on a good link; this fills the chip's send buffer (5744 bytes, fixed in the
+// prebuilt library) and refills it as the receiver acknowledges - all the
+// link allows. uploadFile() runs one session at a time (run()); the full
+// record's two-connection upload runs two from one loop (step()). The parts
+// that can go wrong quietly - the address split, the head, the answer read,
+// the confirmation, the gap rule - are in airwatch_upload.h, tested on a PC.
+// ---------------------------------------------------------------------------
+
+constexpr uint32_t UPLOAD_XFER_IDLE_MS = 10000;   // nothing moving for this long: give up (the file is kept for next time)
+constexpr uint32_t UPLOAD_CONNECT_MS   = 5000;    // connecting: as HTTPClient had it (the 10 s idle limit is for a session already connected)
+constexpr size_t   UPLOAD_REPLY_MAX    = 512;     // the answer is "OK <bytes> <crc>"; anything longer is not one
+constexpr int      UPLOAD_XFER_BUSY    = 1;       // step(): carry on
+constexpr size_t   UPLOAD_HOST_MAX     = 160;
+constexpr size_t   UPLOAD_TARGET_MAX   = 320;
+constexpr size_t   UPLOAD_HEAD_MAX     = 768;
+constexpr size_t   UPLOAD_CHUNK        = 2048;    // a stream body goes out a chunk at a time
+
+class UploadXfer {
+ public:
+  UploadXfer() = default;
+  ~UploadXfer() { end(); }
+  UploadXfer(const UploadXfer&) = delete;
+  UploadXfer& operator=(const UploadXfer&) = delete;
+
+  // A session to `url` ("http://host[:port]/target?query"; anything else,
+  // https:// included, is not this sender's and begin() says so), sending
+  // `bodyLen` bytes from memory (`body`) or from a stream (`src`: a file too
+  // big for memory). `encoding` is nullptr, "zlib" or "zblocks". False when
+  // the address is not one this sender takes, the head does not fit, or a
+  // buffer cannot be had - the caller then uses HTTPClient as before.
+  bool begin(const char* url, const char* encoding, const uint8_t* body, size_t bodyLen) {
+    return beginImpl(url, encoding, body, nullptr, bodyLen);
+  }
+  bool begin(const char* url, const char* encoding, Stream* src, size_t bodyLen) {
+    return beginImpl(url, encoding, nullptr, src, bodyLen);
+  }
+
+  // Runs the whole session. The code is the HTTP status when the receiver
+  // answered at all (even when the answer then failed to arrive whole - the
+  // caller's confirmation refuses it, as it refused a short read before), or
+  // a negative code when the receiver was not reached: HTTPClient's codes, so
+  // the console line and receiverAnswer() keep their meaning. The answer is
+  // in answer()/answerLen() until end().
+  int run() {
+    t0_ = lastMove_ = millis();
+    while (!done_) {
+      feedLoopWatchdog();
+      step();
+      vTaskDelay(1);
+    }
+    return code_;
+  }
+
+  // One bounded piece of work, for a loop driving two sessions at once: it
+  // never waits (only a connect can block, up to UPLOAD_CONNECT_MS, and
+  // both connects happen before the sending loop starts). UPLOAD_XFER_BUSY:
+  // carry on; otherwise the session is finished and code()/answer() are final
+  // (the value returned is the code itself, as in run()).
+  int step() {
+    if (done_) return code_;
+
+    if (st_ == ST_CONNECT) {
+      feedLoopWatchdog();            // a connect can block for its whole timeout
+      if (!client_.connect(host_, port_, UPLOAD_CONNECT_MS))
+        return finish_(HTTPC_ERROR_CONNECTION_REFUSED);
+      st_ = ST_HEAD;
+      lastMove_ = millis();
+      return UPLOAD_XFER_BUSY;
+    }
+    const int fd = client_.fd();
+    if (fd < 0) return finish_(HTTPC_ERROR_NOT_CONNECTED);
+
+    if (st_ == ST_HEAD || st_ == ST_BODY) {
+      if (st_ == ST_BODY) {
+        if (bodySent_ == bodyLen_) { st_ = ST_READ; lastMove_ = millis(); return UPLOAD_XFER_BUSY; }
+        if (millis() - t0_ > UPLOAD_FILE_MAX_MS)   // the same limit as before: the send ends as failed
+          return finish_(HTTPC_ERROR_SEND_PAYLOAD_FAILED);
+      }
+      size_t left;
+      const uint8_t* p;
+      if (st_ == ST_HEAD) {
+        left = headLen_ - headSent_;
+        p = head_ + headSent_;
+      } else if (src_) {
+        if (chunkPos_ == chunkFill_) {
+          const int avail = src_->available();
+          if (avail <= 0) return finish_(HTTPC_ERROR_SEND_PAYLOAD_FAILED);   // dry before the body was
+          const size_t want = std::min<size_t>(static_cast<size_t>(avail),
+                               std::min(UPLOAD_CHUNK, bodyLen_ - bodySent_));
+          chunkFill_ = src_->readBytes(chunk_, want);
+          chunkPos_ = 0;
+          if (!chunkFill_) return finish_(HTTPC_ERROR_SEND_PAYLOAD_FAILED);
+        }
+        left = chunkFill_ - chunkPos_;
+        p = chunk_ + chunkPos_;
+      } else {
+        left = bodyLen_ - bodySent_;
+        p = body_ + bodySent_;
+      }
+      bool moved = false;
+      while (left) {
+        const int n = send(fd, p, left, MSG_DONTWAIT);
+        if (n > 0) {
+          moved = true;
+          if (st_ == ST_HEAD) headSent_ += static_cast<size_t>(n);
+          else {
+            bodySent_ += static_cast<size_t>(n);
+            if (src_) chunkPos_ += static_cast<size_t>(n);
+          }
+          left -= static_cast<size_t>(n);
+          p += n;
+          continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;   // buffer full: the receiver is catching up
+        return finish_(st_ == ST_HEAD ? HTTPC_ERROR_SEND_HEADER_FAILED
+                                      : HTTPC_ERROR_SEND_PAYLOAD_FAILED);
+      }
+      if (moved) lastMove_ = millis();
+      else if (millis() - lastMove_ > UPLOAD_XFER_IDLE_MS)   // read fresh: lastMove_ may be later than this step began
+        return finish_(st_ == ST_HEAD ? HTTPC_ERROR_SEND_HEADER_FAILED
+                                      : HTTPC_ERROR_SEND_PAYLOAD_FAILED);
+      if (st_ == ST_HEAD && headSent_ == headLen_) { st_ = ST_BODY; return UPLOAD_XFER_BUSY; }
+      return UPLOAD_XFER_BUSY;
+    }
+
+    if (st_ == ST_READ) {
+      // What the receiver answers, with its limit. The MSG_DONTWAIT on the
+      // recv() below is what makes the socket non-blocking (the core does not
+      // set it), so this never waits: a loop driving two sessions gets its
+      // turn again at once.
+      uint8_t tmp[256];
+      for (;;) {
+        const int n = recv(fd, tmp, sizeof(tmp), MSG_DONTWAIT);
+        if (n > 0) {
+          gotAny_ = true;
+          lastMove_ = millis();
+          if (!reply_.feed(tmp, static_cast<size_t>(n))) break;   // whole, or past the limit / not an answer
+          continue;
+        }
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+          reply_.closed();       // ended or errored: what came is all there is - end now, not after the idle limit
+        break;                             // nothing yet (EAGAIN)
+      }
+      if (reply_.done() || reply_.failed()) {
+        // A status was parsed: that code stands even when the answer after it
+        // was cut or too long. None parsed: how far the receiver got decides
+        // the code, as HTTPClient's did.
+        int c = reply_.code();
+        if (!c) c = gotAny_ ? HTTPC_ERROR_NO_HTTP_SERVER : HTTPC_ERROR_CONNECTION_LOST;
+        return finish_(c);
+      }
+      if (millis() - lastMove_ > UPLOAD_XFER_IDLE_MS)   // read fresh: bytes may have arrived after this step began
+        return finish_(HTTPC_ERROR_READ_TIMEOUT);
+      return UPLOAD_XFER_BUSY;
+    }
+    return finish_(HTTPC_ERROR_NOT_CONNECTED);
+  }
+
+  // Closes the socket and frees the buffers. Safe to call twice, and at any
+  // time (the destructor calls it).
+  void end() {
+    client_.stop();
+    free(host_);     host_ = nullptr;
+    free(target_);   target_ = nullptr;
+    free(head_);     head_ = nullptr;
+    free(replyBuf_); replyBuf_ = nullptr;
+    free(chunk_);    chunk_ = nullptr;
+    headLen_ = headSent_ = bodyLen_ = bodySent_ = chunkFill_ = chunkPos_ = 0;
+    body_ = nullptr;
+    src_ = nullptr;
+    st_ = ST_NONE;
+    gotAny_ = false;
+  }
+
+  int code() const { return code_; }
+  const char* answer() const { return reply_.body(); }
+  size_t answerLen() const { return reply_.bodyLen(); }
+
+ private:
+  enum State : uint8_t { ST_NONE = 0, ST_CONNECT, ST_HEAD, ST_BODY, ST_READ };
+
+  bool beginImpl(const char* url, const char* encoding, const uint8_t* body, Stream* src, size_t bodyLen) {
+    end();
+    host_     = static_cast<char*>(malloc(UPLOAD_HOST_MAX));
+    target_   = static_cast<char*>(malloc(UPLOAD_TARGET_MAX));
+    head_     = static_cast<uint8_t*>(malloc(UPLOAD_HEAD_MAX));
+    replyBuf_ = static_cast<uint8_t*>(malloc(UPLOAD_REPLY_MAX));
+    if (src) chunk_ = static_cast<uint8_t*>(malloc(UPLOAD_CHUNK));
+    if (!host_ || !target_ || !head_ || !replyBuf_ || (src && !chunk_)) { end(); return false; }
+    if (!uploadSplitHttpUrl(url, host_, UPLOAD_HOST_MAX, port_, target_, UPLOAD_TARGET_MAX)) { end(); return false; }
+    headLen_ = uploadRequestHead(reinterpret_cast<char*>(head_), UPLOAD_HEAD_MAX, host_, port_,
+                                 target_, UPLOAD_TOKEN, encoding, bodyLen);
+    if (!headLen_) { end(); return false; }
+    body_ = body;
+    src_ = src;
+    bodyLen_ = bodyLen;
+    reply_.begin(replyBuf_, UPLOAD_REPLY_MAX);
+    st_ = ST_CONNECT;
+    code_ = 0;
+    done_ = false;
+    t0_ = lastMove_ = millis();     // run() re-reads it; a loop driving step() needs it from here
+    return true;
+  }
+
+  int finish_(int code) {
+    code_ = code;
+    done_ = true;
+    client_.stop();          // the receiver said "Connection: close"; nothing more is expected
+    return code;
+  }
+
+  NetworkClient client_;
+  char*    host_ = nullptr;
+  char*    target_ = nullptr;
+  uint16_t port_ = 80;
+  uint8_t* head_ = nullptr;
+  size_t   headLen_ = 0, headSent_ = 0;
+  const uint8_t* body_ = nullptr;
+  Stream*  src_ = nullptr;
+  uint8_t* chunk_ = nullptr;
+  size_t   chunkFill_ = 0, chunkPos_ = 0;
+  size_t   bodyLen_ = 0, bodySent_ = 0;
+  uint8_t* replyBuf_ = nullptr;
+  UploadReply reply_;
+  uint32_t t0_ = 0, lastMove_ = 0;
+  int     code_ = 0;
+  bool    done_ = false, gotAny_ = false;
+  State   st_ = ST_NONE;
+};
+
 static bool uploadFile(const char* path, const char* kind, bool zblocks = false, size_t at = 0, size_t len = 0) {
   size_t size = len;
   uint32_t crc = 0;
@@ -8841,27 +9084,42 @@ static bool uploadFile(const char* path, const char* kind, bool zblocks = false,
   // ... and the drives before it, back to this one (a receiver from before this leaves them as they are)
   if (driveMapWas && driveMapLow && driveMapLow < driveMapWas && urlLen > 0 && static_cast<size_t>(urlLen) < sizeof(url))
     snprintf(url + urlLen, sizeof(url) - urlLen, "&low=%lu", static_cast<unsigned long>(driveMapLow));
-  HTTPClient http;
-  http.setTimeout(10000);     // 10 s with nothing moving: give up (the files are kept for next time)
-  if (!http.begin(url)) { if (f) f.close(); free(z); free(mem); return false; }
-  http.addHeader("Content-Type", "text/plain; charset=utf-8");
-  http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
-  if (z)       http.addHeader("X-AirWatch-Encoding", "zlib");
-  if (zblocks) http.addHeader("X-AirWatch-Encoding", "zblocks");
   const uint8_t* from = z ? z : mem;                // neither: from the flash
   UploadSource src(from ? nullptr : &f, from, z ? zLen : size);
-  const int code = http.sendRequest("POST", &src, z ? zLen : size);
-  const String reply = (code > 0) ? http.getString() : String();
-  http.end();
+  // http:// goes through the board's own sender above; https://, and any
+  // address the sender cannot use, keeps HTTPClient as it was.
+  UploadXfer xfer;
+  const char* encoding = z ? "zlib" : (zblocks ? "zblocks" : nullptr);
+  const bool own = !uploadOldWay && (from ? xfer.begin(url, encoding, from, z ? zLen : size)
+                                          : xfer.begin(url, encoding, &src, z ? zLen : size));
+  int code;
+  String reply;
+  if (own) {
+    code = xfer.run();
+    if (code > 0) reply = String(xfer.answer(), xfer.answerLen());
+    xfer.end();
+  } else {
+    HTTPClient http;
+    http.setTimeout(10000);     // 10 s with nothing moving: give up (the files are kept for next time)
+    if (!http.begin(url)) { if (f) f.close(); free(z); free(mem); return false; }
+    http.addHeader("Content-Type", "text/plain; charset=utf-8");
+    http.addHeader("X-AirWatch-Token", UPLOAD_TOKEN);
+    if (z)       http.addHeader("X-AirWatch-Encoding", "zlib");
+    if (zblocks) http.addHeader("X-AirWatch-Encoding", "zblocks");
+    code = http.sendRequest("POST", &src, z ? zLen : size);
+    reply = (code > 0) ? http.getString() : String();
+    http.end();
+  }
   receiverAnswer(code);
   if (f) f.close();
   free(z);
   free(mem);
 
-  unsigned long gotBytes = 0, gotCrc = 0;
-  const bool ok = (code == 200) &&
-                  sscanf(reply.c_str(), "OK %lu %lx", &gotBytes, &gotCrc) == 2 &&
-                  gotBytes == size && static_cast<uint32_t>(gotCrc) == crc;
+  // The confirmation: HTTP 200 and "OK <bytes> <crc>" with exactly the size
+  // and CRC expected (uploadAnswerOk, tested on a PC; the sscanf it replaces
+  // let a number too big for the chip's 32-bit long wrap around and confirm
+  // the wrong copy).
+  const bool ok = uploadAnswerOk(code, reply.c_str(), reply.length(), size, crc);
   if (ok) {
     homeContactOk();                   // the receiver answered this build
     if (z) Console.printf("[UPLOAD] %s: %u bytes confirmed (sent %u compressed, %u%%)\n", kind,
@@ -8923,6 +9181,105 @@ static size_t seenSentBytes() {
   f.close();
   return whole ? zlogSentFrom(z, logFileSize(SEEN_Z_PENDING_PATH)) : 0;
 }
+// The full record's two pieces at once over two connections, driven by the
+// caller's one loop (no new task): the record is most of the bytes, and the
+// receiver answers each piece on its own connection, so two in flight at once
+// fill the link the way two cars on a road do. Both pieces are whole blocks
+// (zlogPieceEnd), 128 KB, in PSRAM; when PSRAM is short, or the sender cannot
+// take the second connection, it says so and the caller sends one piece at a
+// time from the flash as before.
+//
+// How far the record has gone is noted only gap-safe (uploadGapSafe, tested):
+// piece 2 confirmed but piece 1 not notes nothing past piece 1's start - the
+// receiver keeps one of each stay, and a piece that went twice costs nothing.
+// Returns the offset progress may be noted up to (gap-safe, `at` when the
+// first piece did not go), or SIZE_MAX when it could not be attempted (the
+// caller falls back to one piece at a time). *connDown, when given, is set
+// when a connection - not an answer - failed, so the caller sends the rest of
+// that arrival one piece at a time instead of trying the pair again.
+static size_t uploadSeenPair(size_t at, size_t end, size_t end2, size_t size, bool* connDown) {
+  if (connDown) *connDown = false;
+  if (!uploadZblocks) return SIZE_MAX;       // the receiver cannot unpack them: one piece at a time, as before
+  uint8_t* b1 = loadPiece(SEEN_Z_PENDING_PATH, at, end - at);
+  uint8_t* b2 = loadPiece(SEEN_Z_PENDING_PATH, end, end2 - end);
+  if (!b1 || !b2) { free(b1); free(b2); return SIZE_MAX; }   // PSRAM short: one piece at a time, from the flash
+  uint32_t c1 = 0, c2 = 0;
+  for (size_t i = 0; i < end - at; i += 65536) {
+    c1 = crc32Update(c1, b1 + i, std::min<size_t>(end - at - i, 65536));
+    feedLoopWatchdog();
+  }
+  for (size_t i = 0; i < end2 - end; i += 65536) {
+    c2 = crc32Update(c2, b2 + i, std::min<size_t>(end2 - end - i, 65536));
+    feedLoopWatchdog();
+  }
+  char url[240];
+  int urlLen = snprintf(url, sizeof(url), "%s?kind=seen&drive=%lu&mac=%s&car=%s", UPLOAD_URL,
+                        static_cast<unsigned long>(bootCount), WiFi.macAddress().c_str(), CAR_NAME);
+  // records in this file written before the drive number changed: the receiver renumbers them
+  if (driveMapWas && urlLen > 0 && static_cast<size_t>(urlLen) < sizeof(url))
+    urlLen += snprintf(url + urlLen, sizeof(url) - urlLen, "&was=%lu&now=%lu",
+                       static_cast<unsigned long>(driveMapWas), static_cast<unsigned long>(driveMapNow));
+  // ... and the drives before it, back to this one (a receiver from before this leaves them as they are)
+  if (driveMapWas && driveMapLow && driveMapLow < driveMapWas && urlLen > 0 && static_cast<size_t>(urlLen) < sizeof(url))
+    snprintf(url + urlLen, sizeof(url) - urlLen, "&low=%lu", static_cast<unsigned long>(driveMapLow));
+  UploadXfer xa, xb;
+  const bool both = xa.begin(url, "zblocks", b1, end - at) && xb.begin(url, "zblocks", b2, end2 - end);
+  if (!both) { xa.end(); free(b1); free(b2); if (connDown) *connDown = true; return SIZE_MAX; }   // the sender or the second connection could not be had
+  char text[24];
+  snprintf(text, sizeof(text), "full record %u%%", static_cast<unsigned>(static_cast<uint64_t>(at) * 100 / size));
+  showNotice("UPLOADING", text, millis());
+  refreshDisplay(true);
+  bool da = false, db = false;
+  while (!da || !db) {
+    feedLoopWatchdog();
+    if (!da) da = xa.step() != UPLOAD_XFER_BUSY;
+    if (!db) db = xb.step() != UPLOAD_XFER_BUSY;
+    vTaskDelay(1);
+  }
+  // Once per pair, not once per piece: a piece the receiver answered means it
+  // is not gone, and only when neither got an answer does the rest of the
+  // arrival skip it. A positive code if either had one.
+  const int ca = xa.code(), cb = xb.code();
+  receiverAnswer(ca > 0 ? ca : cb);
+  String ra, rb;
+  if (xa.code() > 0) ra = String(xa.answer(), xa.answerLen());
+  if (xb.code() > 0) rb = String(xb.answer(), xb.answerLen());
+  const bool oka = uploadAnswerOk(xa.code(), ra.c_str(), ra.length(), end - at, c1);
+  const bool okb = uploadAnswerOk(xb.code(), rb.c_str(), rb.length(), end2 - end, c2);
+  for (int i = 0; i < 2; i++) {
+    const bool   ok   = i ? okb : oka;
+    const int    code = i ? xb.code() : xa.code();
+    const size_t n    = i ? end2 - end : end - at;
+    if (ok) {
+      Console.printf("[UPLOAD] seen: %u bytes confirmed (stored compressed)\n", static_cast<unsigned>(n));
+    } else if (code < 0) {
+      Console.printf("[UPLOAD] seen: could not connect to the receiver (%s) - kept on the board\n",
+                     HTTPClient::errorToString(code).c_str());
+    } else {
+      Console.printf("[UPLOAD] seen: receiver did not confirm a matching copy (HTTP %d, reply \"%.60s\") "
+                     "- kept on the board\n", code, (i ? rb : ra).c_str());
+    }
+  }
+  if (oka) { homeContactOk(); uploadBytesSent += end - at; }
+  if (okb) { homeContactOk(); uploadBytesSent += end2 - end; }
+  // How far the record has gone: only as far as the pieces confirmed without
+  // a gap before them (uploadGapSafe). A piece that went twice costs nothing.
+  const bool   conf[2] = { oka, okb };
+  const size_t ends[2] = { end, end2 };
+  const size_t noted = uploadGapSafe(conf, 2, ends, at);
+  if (noted > at && noted < size) {
+    const ZlogSent z = zlogSentMake(size, noted);
+    File f = LittleFS.open(SEEN_Z_SENT_PATH, FILE_WRITE);
+    if (f) { f.write(reinterpret_cast<const uint8_t*>(&z), sizeof(z)); f.close(); }
+  }
+  xa.end();
+  xb.end();
+  free(b1);
+  free(b2);
+  if (connDown && (ca < 0 || cb < 0)) *connDown = true;
+  return noted;
+}
+
 static bool uploadSeenLog() {
   if (!LittleFS.exists(SEEN_Z_PENDING_PATH)) {
     if (!LittleFS.exists(SEEN_Z_PATH)) return true;
@@ -8938,12 +9295,32 @@ static bool uploadSeenLog() {
   size_t at = std::min(seenSentBytes(), size);
   if (at) Console.printf("[UPLOAD] seen: going on at %u of %u bytes\n", static_cast<unsigned>(at),
                          static_cast<unsigned>(size));
+  // Two pieces at once while they fit and no connection has failed; once one
+  // has, the rest of this arrival goes one piece at a time (asking the
+  // connection that failed again for every piece would only waste the try).
+  bool pairTry = !uploadOldWay;
   while (at < size) {
     File f = LittleFS.open(SEEN_Z_PENDING_PATH, FILE_READ);
     if (!f) return false;
     const size_t end = zlogPieceEnd([&f](size_t pos, uint8_t* h) { return f.seek(pos) && f.read(h, ZLOG_FRAME) == ZLOG_FRAME; },
                                     at, size, SEEN_PIECE_BYTES);
+    const size_t end2 = (end < size)
+        ? zlogPieceEnd([&f](size_t pos, uint8_t* h) { return f.seek(pos) && f.read(h, ZLOG_FRAME) == ZLOG_FRAME; },
+                       end, size, SEEN_PIECE_BYTES)
+        : 0;
     f.close();
+    if (end2 && pairTry) {
+      bool connDown = false;
+      const size_t noted = uploadSeenPair(at, end, end2, size, &connDown);
+      if (connDown) pairTry = false;     // a connection failed: the rest of this arrival goes one piece at a time
+      if (noted != SIZE_MAX) {
+        if (noted > at) { at = noted; continue; }   // go on from here (gap-safe; a piece that went twice costs nothing)
+        // The first piece did not go. The receiver answered the second: a link that
+        // carries one connection and not two, so this one alone, below.
+        if (!connDown || !receiverReachable()) return false;   // kept for next time
+      }
+      // (or it could not be attempted, PSRAM short: the one-piece send, as before)
+    }
     char text[24];
     snprintf(text, sizeof(text), "full record %u%%", static_cast<unsigned>(static_cast<uint64_t>(at) * 100 / size));
     showNotice("UPLOADING", text, millis());
@@ -9188,6 +9565,17 @@ static void fetchQuietList() {
 // Sent before the full record, saying how much of it is left (left=), and once
 // more after it. id= is the same in both: the receiver shows them as one, and
 // an arrival whose second report never came as cut short (arrivals_read).
+// The arrival report's upload timings: how long the small-logs phase took
+// (uploadOnArrival), how long the full-record phase took (uploadFullRecord),
+// and how many bytes of the full record went with this arrival. The report
+// before the full record carries the first; the report after it carries all
+// three. An older board carries none of them, and the receiver reads them if
+// they are there. Set by homeSync(), read by sendArrivalReport().
+static uint32_t arrivalSmallMs  = 0;
+static uint32_t arrivalBigMs    = 0;
+static uint32_t arrivalBigBytes = 0;
+static bool     arrivalBigDone  = false;
+
 static void sendArrivalReport(uint32_t uploadMs) {
   File f = LittleFS.open("/arrival.txt", FILE_WRITE);
   if (!f) return;
@@ -9201,6 +9589,10 @@ static void sendArrivalReport(uint32_t uploadMs) {
            arrivalWasFast ? 1 : 0,
            static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
            static_cast<unsigned long>(uploadMs), static_cast<unsigned long>(uploadBytesSent));
+  f.printf(" small_ms=%lu", static_cast<unsigned long>(arrivalSmallMs));
+  if (arrivalBigDone)                       // the report after the full record: both phases measured
+    f.printf(" big_ms=%lu big_bytes=%lu", static_cast<unsigned long>(arrivalBigMs),
+             static_cast<unsigned long>(arrivalBigBytes));
   f.printf(" id=%lu left=%u", static_cast<unsigned long>(arrivalStartAt), static_cast<unsigned>(seenBytesLeft()));
   if (arrivalArea[0]) f.printf(" area=%s", arrivalArea);
   if (arrivalHomeM >= 0) f.printf(" home_m=%d", arrivalHomeM);
@@ -9266,6 +9658,7 @@ static bool updateSigOk(FwMac& mac, const String& sent, const char* build) {
 // it. Any failure leaves this firmware running untouched. Returns whether the
 // question was answered (false: no answer, or the download was cut off).
 static void updateOwedSet(bool owed);
+static void smallLogsCutSet(bool cut);
 static bool checkForUpdate(uint32_t now) {
   if (!receiverReachable()) return false;
   String url = serverUrl("/firmware?have=");
@@ -9317,6 +9710,7 @@ static bool checkForUpdate(uint32_t now) {
   // Its turn is taken: a download the power cuts off every time must not go
   // before the full record at every arrival, or that would never be sent.
   updateOwedSet(false);
+  smallLogsCutSet(false);
   uploadPause();
   Update.onProgress([](size_t, size_t) { feedLoopWatchdog(); });
   const uint32_t dlStart = millis();
@@ -9789,6 +10183,21 @@ static void updateOwedSet(bool owed) {
   Preferences p;
   if (p.begin("homesync", false)) { p.putBool("owed", owed); p.end(); }
 }
+// The small logs were begun and never ended: the power went in those two seconds,
+// or sending them crashed the board. Then the update check goes before them: a
+// build that crashes there could otherwise only be replaced over USB.
+static bool smallLogsCut() {
+  Preferences p;
+  if (!p.begin("homesync", true)) return false;
+  const bool cut = p.getBool("cut", false);
+  p.end();
+  return cut;
+}
+static void smallLogsCutSet(bool cut) {
+  if (smallLogsCut() == cut) return;
+  Preferences p;
+  if (p.begin("homesync", false)) { p.putBool("cut", cut); p.end(); }
+}
 #endif
 
 // Joined at home: everything there is to send, then new firmware. The caller
@@ -9799,9 +10208,25 @@ static void homeSync(uint32_t now) {
   uploadPause();
   const uint32_t upStart = millis();
   receiverGone = false;
+  arrivalSmallMs = arrivalBigMs = arrivalBigBytes = 0;   // this arrival's own timings
+  arrivalBigDone = false;
   syncDriveNumber();              // a new or erased board: carry on after the receiver's last drive
   wifiStayAwake(true);
+  uploadOldWay = homeSyncTries > 0;
+#if AUTO_UPDATE
+  bool checked = false;
+  if (smallLogsCut()) {
+    checked = checkForUpdate(millis());
+    uploadPause();                // a failed update switched Bluetooth back on
+  }
+  if (uploadHasNews()) smallLogsCutSet(true);
+#endif
+  const uint32_t smallStart = millis();
   const bool uploaded = uploadOnArrival(now);
+  arrivalSmallMs = millis() - smallStart;
+#if AUTO_UPDATE
+  smallLogsCutSet(false);
+#endif
   uint32_t upMs = millis() - upStart;
   const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
   if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
@@ -9810,8 +10235,11 @@ static void homeSync(uint32_t now) {
 #endif
   auto sendFullRecord = [&]() {
     if (!uploaded) return;
-    const uint32_t bigStart = millis();
+    const uint32_t bigStart = millis(), bigBytes0 = uploadBytesSent;
     uploadFullRecord();
+    arrivalBigMs    = millis() - bigStart;
+    arrivalBigBytes = uploadBytesSent - bigBytes0;   // the full record's own bytes this arrival
+    arrivalBigDone  = true;
     upMs += millis() - bigStart;
     if (receiverReachable()) sendArrivalReport(upMs);   // nothing sent: no arrival to report
   };
@@ -9821,12 +10249,16 @@ static void homeSync(uint32_t now) {
   // full record: a car whose power always goes there would otherwise never be
   // updated (drives 1000050 to 1000058, Dec 2026). A start at home has no logs
   // to send, so there it is only the update check.
+  if (checked) updateOwedSet(false);
   const bool checkFirst = updateOwed();
   if (!checkFirst) {
-    if (bigNext) updateOwedSet(true);
+    if (bigNext && !checked) updateOwedSet(true);
     sendFullRecord();
   }
-  if (checkForUpdate(millis())) updateOwedSet(false);   // restarts if there was one: what is left follows then
+  // It answered this arrival: an upload that failed must not cost the update check,
+  // which may be the only way to repair the upload.
+  if (uploadProbed) receiverGone = false;
+  if (!checked && checkForUpdate(millis())) updateOwedSet(false);   // restarts if there was one: what is left follows then
   uploadPause();                  // a failed update switched Bluetooth back on
   if (checkFirst) sendFullRecord();
 #else
@@ -9905,8 +10337,8 @@ static void maintTick(uint32_t now) {
         lastRenderedState = DisplaySnapshot{};
 #if AUTO_UPLOAD
         uploadBytesSent = 0;              // of this arrival, all its tries together
-        homeSync(now);
         homeSyncTries   = 0;
+        homeSync(now);
         homeSyncRetryAt = millis() + HOME_SYNC_RETRY_MS;
         maintLastRequestAt = millis();
 #endif

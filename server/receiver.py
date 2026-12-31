@@ -243,7 +243,10 @@ def arrivals_read():
     the same id=: one row here, the later report's. left = bytes of the full
     record still on the board at that report; big = where they are now: "waiting"
     (it was cut short, or is still being sent) or "sent" (a later arrival of that
-    car left nothing behind). None when nothing was left."""
+    car left nothing behind). None when nothing was left.
+    small_ms / big_ms / big_bytes = the upload's phases (the small logs, the full
+    record, and how many bytes of the full record went): newer boards send them;
+    an older one, or the report before the full record, leaves them out (None)."""
     out, more = [], {c["index"] for c in cars_read()}      # more: cars not seen yet
     twice, cleared = {}, set()      # reports with an id; cars whose later arrival left nothing on the board
     for day in sorted((d for d in os.listdir(DATA) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)), reverse=True):
@@ -272,6 +275,8 @@ def arrivals_read():
                            "assoc_ms": num("assoc"),
                            "fast": d.get("fast") == "1", "rssi": num("rssi"), "ch": num("ch"),
                            "upload_ms": num("upload"), "bytes": num("bytes"),
+                           "small_ms": num("small_ms"), "big_ms": num("big_ms"),
+                           "big_bytes": num("big_bytes"),
                            "update_ms": num("last_update"), "update_bytes": num("last_update_bytes"),
                            "area": d.get("area"), "home_m": num("home_m"),
                            "loop_stack": num("loop_stack"), "left": left, "big": big}
@@ -1078,6 +1083,10 @@ def log(msg):
 class Handler(BaseHTTPRequestHandler):
     server_version = "AirWatchReceiver/1"
     timeout = 30   # a board that drops Wi-Fi mid-upload must not hang a thread forever
+    # An answer is two writes, head and body. The second used to be held back until
+    # the board had confirmed the first, which it may put off for 250 ms: at every
+    # upload and every piece of one. Sent at once instead (TCP_NODELAY).
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):  # quieter default logging
         pass
@@ -1240,6 +1249,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.send_image(data, f"update: sending {info['build']} for the {what}")
 
+    def ack_now(self):
+        """Confirm what has arrived at once. The board can have only two to four
+        packets on their way, then waits for the answer, and Linux holds that back
+        for a moment in case there is more to confirm (a car's power goes with its
+        ignition, so every second counts).
+        Linux goes back to waiting by itself, so this is said again after each read."""
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+        except (AttributeError, OSError):
+            pass                                 # not Linux: only slower
+
     # ---- upload from the board ----
     @answered
     def do_POST(self):
@@ -1280,10 +1300,12 @@ class Handler(BaseHTTPRequestHandler):
 
         body = bytearray()
         while len(body) < length:
-            chunk = self.rfile.read(min(65536, length - len(body)))
+            # what has arrived, not a full 64 KB: see ack_now()
+            chunk = self.rfile.read1(min(65536, length - len(body)))
             if not chunk:
                 break
             body.extend(chunk)
+            self.ack_now()
         if len(body) != length:
             log(f"short upload from {self.client_address[0]}: {len(body)} of {length} bytes")
             return self.reply(400, "short body")

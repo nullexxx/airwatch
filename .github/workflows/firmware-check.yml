@@ -180,6 +180,12 @@ jobs:
           g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/checkpoint_test tools/checkpoint_test.cpp
           /tmp/checkpoint_test
 
+      - name: Home upload's own parts (airwatch_upload.h against tools/upload_test.cpp)
+        if: matrix.config == 'no-secrets' && !cancelled()
+        run: |
+          g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/upload_test tools/upload_test.cpp
+          /tmp/upload_test
+
       - name: Firmware files, update signatures, example passwords (airwatch_guard.h against tools/guard_test.cpp)
         if: matrix.config == 'no-secrets' && !cancelled()
         run: |

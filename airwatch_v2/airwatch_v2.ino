@@ -2497,6 +2497,29 @@ static bool isKnownUnitStrict(const uint8_t mac[6]) {
   return false;
 }
 
+// POLICE for a known unit wherever it is heard (echo, Bluetooth, its own
+// signature): the unit itself or its derived radio, or - as before - a serial
+// neighbour, unless that neighbour is a silenced fleet router right now (the
+// loose rule let one back in through a frame the rider path does not end, such
+// as a probe response addressed to it). fleetName: this frame shows a fleet's
+// network name.
+static bool knownUnitNotFleet(const uint8_t mac[6], bool fleetName, uint32_t now) {
+  if (isKnownUnitStrict(mac)) return true;
+  if (fleetName) return false;
+  if (isKnownUnit(mac)) {
+    // The rare case only (search the cache only for these): a live silenced
+    // router, this address or its sibling, is a fleet's, not a unit's.
+    for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
+      const TrackedDevice& d = deviceCache[i];
+      if (!d.valid || !d.suppressed) continue;
+      if ((now - d.lastSeen) >= ENCOUNTER_GAP_MS) continue;
+      if (memcmp(d.mac, mac, 6) == 0 || macsAreSiblings(d.mac, mac)) return false;   // siblings: never the same address
+    }
+    return true;
+  }
+  return false;
+}
+
 // A live, not silenced, alerting Wi-Fi device (for frames let through by the watch list).
 static bool isLiveAlerting(const uint8_t mac[6], uint32_t now) {
   for (size_t i = 0; i < DEVICE_CACHE_SIZE; ++i) {
@@ -2855,6 +2878,10 @@ static void noteSighting(const Sighting& s, uint32_t now) {
     d->holdUntil = now + (s.channel > 14 ? FLEET_CHECK_GRACE_5G_MS : FLEET_CHECK_GRACE_MS);
   }
 
+  // Before the clear below: was this device heard only through a router's
+  // echo so far this encounter? Its first direct frame gets the dwell wait
+  // (the encounter is already under way, so newEncounter alone would miss it).
+  const bool wasEchoOnly = d->echoOnly;
   if (!s.viaEcho) d->echoOnly = false;
 
   if (s.hasRssi) {
@@ -2886,15 +2913,23 @@ static void noteSighting(const Sighting& s, uint32_t now) {
     d->channel = s.channel;
   }
 
-  if (s.label && (s.labelRank > d->labelRank || d->label == nullptr)) {   // quiet or not: what it matched
+  // "Govt laptop" is a placeholder (a government device, agency unknown): a
+  // police agency's name of the same rank takes it over, in either order. The
+  // role stays the placeholder's: an agency label's gear role would put the
+  // device in the cruiser cluster and bring its MAYBE heartbeat back.
+  const bool agencyTakesOver = s.label && s.labelRank == d->labelRank && d->label &&
+                               isGenericGovtLabel(d->label) && isAgencyLabel(s.label);
+  if (s.label && (s.labelRank > d->labelRank || d->label == nullptr || agencyTakesOver)) {   // quiet or not: what it matched
     d->label     = s.label;
     d->labelRank = s.labelRank;
-    d->role      = gearRole(d->label);
+    if (!agencyTakesOver) d->role = gearRole(d->label);
   }
   // A new MAYBE / POLICE transmitter on this channel without its network
   // name yet: stay a little longer so its next beacon (~100 ms) shows the
-  // name (which is also what tells Fire / EMS apart).
-  if (newEncounter && s.src == SRC_WIFI && !s.viaEcho && s.tier >= TIER_LOW && !d->ssid[0] &&
+  // name (which is also what tells Fire / EMS apart). The same wait comes
+  // with a router's first direct frame after it was heard only as an echo
+  // (wasEchoOnly): once per encounter, the direct frame clears echoOnly.
+  if ((newEncounter || wasEchoOnly) && s.src == SRC_WIFI && !s.viaEcho && s.tier >= TIER_LOW && !d->ssid[0] &&
       !(s.ssid && s.ssid[0]) && (s.heardOn ? s.heardOn : s.channel) == currentChannel)
     dwellExtendWanted = true;
   // (A hidden network's row of dots does not replace a name the device gave
@@ -2903,7 +2938,14 @@ static void noteSighting(const Sighting& s, uint32_t now) {
     strncpy(d->ssid, s.ssid, sizeof(d->ssid) - 1);
     d->ssid[sizeof(d->ssid) - 1] = '\0';
   }
-  if (s.asked && s.asked[0]) strlcpy(d->asked, s.asked, sizeof(d->asked));
+  // asked= keeps the name that means something: a signature-matched name is
+  // not overwritten by a later search that matches nothing; a stronger match
+  // replaces a weaker one, an equal one keeps the first (but the agency's name
+  // goes with its label). An empty slot fills.
+  if (s.asked && s.asked[0]) {
+    const uint8_t oldW = d->asked[0] ? askedNameWeight(d->asked) : 0;
+    if (!d->asked[0] || agencyTakesOver || askedNameWeight(s.asked) > oldW) strlcpy(d->asked, s.asked, sizeof(d->asked));
+  }
   if (s.wps && s.wps[0])     strlcpy(d->wps, s.wps, sizeof(d->wps));
 
   uint8_t effectiveTier = (d->quietCap && s.tier == TIER_LOW)
@@ -5339,7 +5381,7 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
   if (event.frameType == WIFI_PKT_DATA) s.reasons |= REASON_DATA_FRAME;
   s.fire  = prefixMatch->category != CAT_HIGH_CONF && fireAsks(fireAskers, FIRE_ASKERS, mac);
   considerLabel(s, prefixMatch->label, LABEL_RANK_ECHO);
-  if (isKnownUnit(mac)) {             // confirmed before: POLICE wherever it is heard, as an echo too
+  if (knownUnitNotFleet(mac, false, now)) {   // confirmed before: POLICE wherever it is heard, as an echo too
     s.tier  = TIER_HIGH;
     s.quiet = false;
     considerLabel(s, KNOWN_UNIT_LABEL, LABEL_RANK_KNOWN);
@@ -5433,7 +5475,8 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         (prefixMatch2 && prefixMatch2->category == CAT_HIGH_CONF) ||
         (prefixMatch3 && prefixMatch3->category == CAT_HIGH_CONF) ||
         (wpsMatch && wpsMatch->category == CAT_HIGH_CONF) ||
-        isKnownUnit(event.addr2) || isKnownUnit(event.addr3);
+        // strict: a same-maker serial neighbour is a guess, not the unit
+        isKnownUnitStrict(event.addr2) || isKnownUnitStrict(event.addr3);
     if (!hasHighHardware) {
       suppressDevice(event.addr3, fleetLabel, event, nullptr,
                      REASON_FLEET_SSID | (prefixMatch3 ? REASON_PREFIX_LOW : 0), now);
@@ -5484,9 +5527,9 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         (prefixMatch4 && prefixMatch4->category == CAT_HIGH_CONF) ||
         ssidHigh ||
         (wpsMatch     && wpsMatch->category     == CAT_HIGH_CONF) ||
-        // a confirmed police unit is never silenced by a fleet router it talks through
-        isKnownUnit(event.addr2) || (prefixMatch1 && isKnownUnit(event.addr1)) ||
-        (prefixMatch3 && isKnownUnit(event.addr3));
+        // the unit itself or its derived radio is never silenced by a fleet router
+        isKnownUnitStrict(event.addr2) || (prefixMatch1 && isKnownUnitStrict(event.addr1)) ||
+        (prefixMatch3 && isKnownUnitStrict(event.addr3));
     // Only a data frame or a join request shows that its two ends use one
     // network, and only a fleet's router passes its silence on, not what rides
     // on one. Any frame and any silenced device used to count, so one probe
@@ -5568,7 +5611,10 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
   // presence and signal strength - nothing more (presenceOnly).
   const bool anyMatch2   = prefixMatch2 || ssidMatch || searchMatch || wpsMatch || isRemoteId;
   const bool groupAddr2  = isGroupMac(event.addr2);
-  const bool knownUnit2  = !groupAddr2 && (anyMatch2 ? isKnownUnit(event.addr2) : isKnownUnitStrict(event.addr2));
+  // With a signature of its own a unit's serial neighbour counts too, unless it
+  // is a fleet's (knownUnitNotFleet); without one, only the unit itself.
+  const bool knownUnit2  = !groupAddr2 && (anyMatch2 ? knownUnitNotFleet(event.addr2, isIgnoredSsid, now)
+                                                     : isKnownUnitStrict(event.addr2));
   const bool presenceOnly = !anyMatch2 && !knownUnit2 && !groupAddr2 && isLiveAlerting(event.addr2, now);
   if ((anyMatch2 || knownUnit2 || presenceOnly) && !groupAddr2) {
     Sighting s{};
@@ -5633,6 +5679,13 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         high = true;
         s.reasons |= REASON_SSID_HIGH;
         considerLabel(s, ssidLabel, LABEL_RANK_HIGH_SSID);
+      } else if (s.ssidSeen &&
+                 (strcmp(ssidMatch->pattern, "GOVT") == 0 ||
+                  strcmp(ssidMatch->pattern, "VIRGINIA_HOTSPOT") == 0)) {
+        // A building's own network, just broadcast: one tick, like a drone.
+        // A device asking for it (probe request / join) is still MAYBE below.
+        s.reasons |= REASON_SSID_LOW;
+        considerLabel(s, ssidLabel, LABEL_RANK_ECHO);
       } else {
         low = true;
         s.reasons |= REASON_SSID_LOW;
@@ -5796,7 +5849,7 @@ static void evaluateBleEvent(const BleEvent& event, uint32_t now) {
               : (event.category == CAT_LOW_CONF)  ? TIER_LOW : TIER_ECHO;
   s.needsSecond = event.soloCompany;
   s.quiet     = isQuietMac(event.mac, false);   // a quiet-list entry for a fixed Bluetooth transmitter (MAYBE only)
-  if (isKnownUnit(event.mac)) {              // confirmed before: POLICE, whatever matched
+  if (knownUnitNotFleet(event.mac, false, now)) {   // confirmed before: POLICE, whatever matched
     s.tier        = TIER_HIGH;
     s.needsSecond = false;
     s.label       = KNOWN_UNIT_LABEL;

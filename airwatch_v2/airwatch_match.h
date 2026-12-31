@@ -77,6 +77,27 @@ static inline bool nameGivesAgency(const char* text) {
   return false;
 }
 
+// The "Govt laptop" label is a placeholder - a government device, agency
+// unknown - not an identification: a police agency's name of the same rank is
+// more specific and takes the label over it, in either order (noteSighting).
+// Only agencies: not a building's network ("VA State Hotspot"), a maker's
+// name, a WPS text or a searcher's guess.
+static inline bool isGenericGovtLabel(const char* label) {
+  return label && strcmp(label, "Govt laptop") == 0;
+}
+
+// The LOW agency labels an access point can give that would identify the
+// device better than "Govt laptop" (the HIGH agency labels win on rank, not
+// on this). "VA State network" and "GRTC/Henrico unit" are not agencies' own
+// names; the makers', WPS and search labels are not either.
+static inline bool isAgencyLabel(const char* label) {
+  static const char* const labels[] = {"State Police", "VA State Police?", "Sheriff Dept"};
+  if (!label) return false;
+  for (const char* a : labels)
+    if (strcmp(label, a) == 0) return true;
+  return false;
+}
+
 struct SSIDTarget {
   const char* pattern;
   const char* label;
@@ -190,7 +211,6 @@ static inline bool strongerTarget(TargetCategory cat, const char* pattern,
   if (cat != bestCat) return cat < bestCat;            // lower value = stronger
   return strlen(pattern) > strlen(bestPattern);
 }
-
 
 static inline const SSIDTarget* matchSSID(const char* ssid, size_t* matchedIndex = nullptr) {
   if (!ssid || !*ssid) return nullptr;
@@ -425,4 +445,18 @@ static inline const SSIDTarget* classifySsid(const char* ssid, bool& ignored, si
   }
   if (match && matchedIndex) *matchedIndex = index;
   return match;
+}
+
+// What a name a device searched for (asked=) means: 0 nothing, 1 a LOW target
+// or a searchTargets name, 2 a HIGH one. asked= keeps the strongest name a
+// device asked for (noteSighting): a later search that matches nothing does
+// not overwrite a signature-matched one, and an equal one keeps the first.
+static inline uint8_t askedNameWeight(const char* name) {
+  if (!name || !*name) return 0;
+  char up[AIRWATCH_FLEET_SSID_MAX + 1];
+  strncpy(up, name, sizeof(up) - 1);
+  up[sizeof(up) - 1] = '\0';
+  for (char* p = up; *p; ++p) *p = static_cast<char>(toupper(static_cast<unsigned char>(*p)));
+  if (const SSIDTarget* t = matchSSID(up)) return t->category == CAT_HIGH_CONF ? 2 : 1;
+  return matchSearchTarget(up) ? 1 : 0;
 }

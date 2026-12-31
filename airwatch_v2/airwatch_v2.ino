@@ -10186,6 +10186,7 @@ static void updateOwedSet(bool owed) {
 // The small logs were begun and never ended: the power went in those two seconds,
 // or sending them crashed the board. Then the update check goes before them: a
 // build that crashes there could otherwise only be replaced over USB.
+static bool resetWasCrash(esp_reset_reason_t r);
 static bool smallLogsCut() {
   Preferences p;
   if (!p.begin("homesync", true)) return false;
@@ -10216,6 +10217,7 @@ static void homeSync(uint32_t now) {
 #if AUTO_UPDATE
   bool checked = false;
   if (smallLogsCut()) {
+    if (resetWasCrash(esp_reset_reason())) uploadOldWay = true;   // not the power: the new sender may be why
     checked = checkForUpdate(millis());
     uploadPause();                // a failed update switched Bluetooth back on
   }
@@ -10224,9 +10226,6 @@ static void homeSync(uint32_t now) {
   const uint32_t smallStart = millis();
   const bool uploaded = uploadOnArrival(now);
   arrivalSmallMs = millis() - smallStart;
-#if AUTO_UPDATE
-  smallLogsCutSet(false);
-#endif
   uint32_t upMs = millis() - upStart;
   const bool bigNext = uploaded && uploadMainOk && seenBytesLeft() > 0;
   if (bigNext && receiverReachable()) sendArrivalReport(upMs);   // now, in case the power goes during the big one
@@ -10251,10 +10250,9 @@ static void homeSync(uint32_t now) {
   // to send, so there it is only the update check.
   if (checked) updateOwedSet(false);
   const bool checkFirst = updateOwed();
-  if (!checkFirst) {
-    if (bigNext && !checked) updateOwedSet(true);
-    sendFullRecord();
-  }
+  if (!checkFirst && bigNext && !checked) updateOwedSet(true);
+  smallLogsCutSet(false);         // only now: one of the two marks stands all the way to the check
+  if (!checkFirst) sendFullRecord();
   // It answered this arrival: an upload that failed must not cost the update check,
   // which may be the only way to repair the upload.
   if (uploadProbed) receiverGone = false;

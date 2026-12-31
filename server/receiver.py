@@ -1192,6 +1192,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.send_image(data, f"update: sending {info['build']} for the {what}")
 
+    def ack_now(self):
+        """Confirm what has arrived at once. The board can have only two to four
+        packets on their way, then waits for the answer, and Linux holds that back
+        for a moment in case there is more to confirm (a car's power goes with its
+        ignition, so every second counts).
+        Linux goes back to waiting by itself, so this is said again after each read."""
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+        except (AttributeError, OSError):
+            pass                                 # not Linux: only slower
+
     # ---- upload from the board ----
     @answered
     def do_POST(self):
@@ -1232,10 +1243,12 @@ class Handler(BaseHTTPRequestHandler):
 
         body = bytearray()
         while len(body) < length:
-            chunk = self.rfile.read(min(65536, length - len(body)))
+            # what has arrived, not a full 64 KB: see ack_now()
+            chunk = self.rfile.read1(min(65536, length - len(body)))
             if not chunk:
                 break
             body.extend(chunk)
+            self.ack_now()
         if len(body) != length:
             log(f"short upload from {self.client_address[0]}: {len(body)} of {length} bytes")
             return self.reply(400, "short body")

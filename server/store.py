@@ -1883,9 +1883,11 @@ class Store:
                     e["health"] = True
                     h = e.setdefault(tag, {"heard": 0, "sent": 0, "lost": 0, "cut": 0, "down_s": 0, "gone": 0,
                                            "bad": 0, "setup": "ok", "chfail": 0, "chfail_ch": ""})
-                    for k in ("heard", "sent", "lost", "cut", "down_s", "gone", "bad", "chfail"):
+                    for k in ("heard", "sent", "got", "lost", "cut", "down_s", "gone", "bad", "chfail"):
+                        if f"{tag}_{k}" not in d:      # got: newer firmware
+                            continue
                         try:
-                            h[k] = max(h[k], int(d.get(f"{tag}_{k}", 0)))
+                            h[k] = max(h.get(k, 0), int(d[f"{tag}_{k}"]))
                         except ValueError:
                             pass
                     if d.get(f"{tag}_setup", "ok") != "ok":
@@ -1913,6 +1915,14 @@ class Store:
                         used, size = int(m.group(1)), int(m.group(2))
                         if used >= e["queues"].get(q, (0, size))[0]:
                             e["queues"][q] = (used, size)
+        # Sent by a helper and never received here: lost on the wire. The main board's bad
+        # frames are only the part of it that left something to see. (A few are always still
+        # on their way when the line is written.)
+        for e in per.values():
+            for tag in ("bt", "c5"):
+                h = e.get(tag)
+                if h and "got" in h and h["sent"] - h["got"] >= 50:
+                    h["bad"] = max(h["bad"], h["sent"] - h["got"])
         # a helper that was there on the same car's drives just before, but not on this one
         by_car = {}
         for n in sorted(per):

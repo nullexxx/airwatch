@@ -71,7 +71,9 @@ static volatile uint32_t perCh[166];
 // names, makers, WPS), the header for everything else. The same frame type
 // from the same device within a moment is a repeat and is left out: once a
 // second per network is plenty for presence and signal strength.
-constexpr size_t WIFI_FULL_MAX = 36 + 1028 + 4;   // the main board reads elements up to 1028 bytes
+// As much of it as one link message holds (1,194 bytes; it stopped 126 short of
+// that, and WPS, with a laptop's maker and model, often sits at the end).
+constexpr size_t WIFI_FULL_MAX = LINK_MAX_PAYLOAD - sizeof(LinkWifiHdr);
 constexpr size_t HEADER_BYTES  = 32;
 constexpr size_t REPEAT_SLOTS  = 2048;
 static uint32_t repKey[REPEAT_SLOTS];

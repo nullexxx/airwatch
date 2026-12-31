@@ -933,7 +933,7 @@ Three boards, one job each, managed as one device:
   (their build, or `off`).
 - **Coverage is recorded per drive.** Every mark and background sample
   carries each helper's figures for the drive so far (`bt_heard= bt_sent=
-  bt_lost= bt_cut= bt_down_s= bt_gone= bt_bad= bt_setup=`, and `c5_...`): the
+  bt_got= bt_lost= bt_cut= bt_down_s= bt_gone= bt_bad= bt_setup=`, and `c5_...`): the
   main board adds up the helpers' own counters across their restarts, and
   counts time gone or not listening once a helper had been heard. The Board
   tab's Capture health shows them, and a drive whose coverage was not full

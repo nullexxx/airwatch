@@ -1291,6 +1291,15 @@ WIFI 11:22:33:44:55:66 frames=B ch=40 rssi=-70 secs=2 ago=100ms first=900ms ssid
     assert hd[23]["incomplete"] == ["Bluetooth board never connected (it did on the drives before)"], hd[23]
     assert hd[23]["c5"]["incomplete"] == []
     assert hd[21]["partial"] and "first 255 bytes" in hd[21]["partial"][0], hd[21]     # cut: partial, not incomplete
+    # sent by the helper but not received (newer firmware's bt_got=): lost on the wire; a few on their way are not
+    for n, got, want in ((24, 3990, 0), (25, 3000, 1000)):
+        with open(os.path.join(day2, f"10{n}00_drive{n}_samples.log"), "w") as f:
+            f.write(f"#SAMPLE drive={n} n=1 type=NO_ALERT uptime=600s heard=0 time=2026-11-26T10:30:00Z ble=on "
+                    f"bt_board=b1.0001 c5_board=c1.0001 "
+                    + H.format(h=5000, s=4000, l=0, c=0, dn=0, g=0, st="ok").replace("bt_lost", f"bt_got={got} bt_lost") + "\n")
+        s5b.ingest_all()
+        _w = {e["drive"]: e for e in s5b.drops()}[n]
+        assert _w["bt"]["bad"] == want and bool(_w["incomplete"]) == bool(want), _w
     # 5 GHz channels it could not tune to, and the main board's Wi-Fi restart that had a step fail
     with open(os.path.join(day2, "103000_drive30_samples.log"), "w") as f:
         f.write("#SAMPLE drive=30 n=1 type=NO_ALERT uptime=600s heard=0 time=2026-11-26T11:00:00Z ble=on "

@@ -543,6 +543,7 @@ constexpr uint16_t BLE_SCAN_WINDOW_MS         = 45;
 constexpr uint16_t BLE_SCAN_WINDOW_CODED_MS   = 22;
 static_assert(2 * BLE_SCAN_WINDOW_CODED_MS <= BLE_SCAN_WINDOW_MS, "long range must not take more time from Wi-Fi");
 constexpr uint32_t BLE_WATCHDOG_MS            = 5000;
+constexpr uint32_t BLE_RETRY_MS               = 30000;   // Bluetooth that did not start: tried again this often
 // Self-healing: if a radio delivers nothing at all for this long, re-arm it.
 // Total silence is normal on an empty road, and re-arming is harmless there.
 constexpr uint32_t WIFI_STALL_REARM_MS        = 60000;
@@ -577,7 +578,7 @@ constexpr size_t BLE_QUEUE_SIZE               = 24;
 // (ie_over, up to 21 a press), and WPS - where a laptop's maker and model are -
 // often sits at the end. ~0.5 KB more per waiting frame (the queue is in PSRAM).
 // The 5 GHz board's frames stay at its link limit (LINK_MAX_PAYLOAD): it sends at
-// most 1032 bytes of elements, so they never count in ie_over. Its own c5_cut does.
+// most 1158 bytes of elements, so they never count in ie_over. Its own c5_cut does.
 constexpr size_t RAW_IE_MAX                   = 1536;
 // Preserve up to four trailer bytes so application-side parsing can decide
 // whether the ESP-IDF delivery included an FCS instead of discarding it early.
@@ -1044,15 +1045,14 @@ struct RecentIndex {
   int8_t   bestRssi;
 };
 
-// Per-task "did I already report this address in the last second" memory.
-// Starts on its own small arrays; setup() moves it to bigger ones in PSRAM
-// before any radio starts (obsThrottlesToPsram).
-struct ObsThrottle {               // all zero at start (no stored image)
-  uint32_t  smallKey[OBS_THROTTLE_SLOTS];
-  uint32_t  smallAt[OBS_THROTTLE_SLOTS];
-  uint32_t* key;                   // nullptr = the small arrays
+// Per-task "did I already report this address in the last second" memory. setup()
+// gives it its arrays before any radio starts: big ones in PSRAM, or small ones in
+// internal memory without it. (Those small ones used to be built in, 12 KB of
+// internal memory that a board with PSRAM never used.)
+struct ObsThrottle {
+  uint32_t* key;                   // nullptr = no memory for it: everything passes
   uint32_t* at;
-  uint32_t  slots;                 // 0 = OBS_THROTTLE_SLOTS
+  uint32_t  slots;
 };
 
 // One observation of a target, from either radio.
@@ -1308,6 +1308,8 @@ struct LinkPeer {
   uint8_t     role;
   volatile uint32_t lastAt  = 0;     // millis() of its last good frame (0 = never)
   volatile uint32_t frames  = 0;
+  volatile uint32_t got     = 0;     // adverts / frames of them received, the helper's "sent" on this end
+  uint32_t          gotThen = 0;     // ... when its last STATUS came (under linkMux)
   volatile bool     helloNew = false;
   volatile uint32_t helloSeq = 0;    // HELLOs received: a fresh one can be told from the last one
   LinkHello   hello{};
@@ -1321,7 +1323,8 @@ struct LinkPeer {
   // Its capture over this drive (since this board started), loop() only, for
   // every mark and sample header: its own counters restart when it does, so
   // these add up the changes between its STATUS messages.
-  struct { uint32_t heard, sent, lost, cut, chFail; } tot{};
+  struct { uint32_t heard, sent, lost, cut, chFail, got; } tot{};
+  uint32_t    prevGot = 0;
   uint32_t    chFailMask = 0;        // 5 GHz: channels refused this drive (bit i = LINK_5G_CHANNELS[i])
   LinkStatus  prev{};
   bool        havePrev = false;
@@ -3246,9 +3249,10 @@ static bool throttlePass(ObsThrottle& t, const uint8_t mac[6], uint32_t now, uin
   key ^= ((static_cast<uint32_t>(mac[0]) << 8) | mac[1]) * 2654435761UL;
   key ^= salt;
   if (key == 0) key = 1;
-  uint32_t* const keys = t.key ? t.key : t.smallKey;
-  uint32_t* const ats  = t.key ? t.at  : t.smallAt;
-  const size_t slot = (key ^ (key >> 7) ^ (key >> 15)) % (t.slots ? t.slots : OBS_THROTTLE_SLOTS);
+  if (!t.key) return true;
+  uint32_t* const keys = t.key;
+  uint32_t* const ats  = t.at;
+  const size_t slot = (key ^ (key >> 7) ^ (key >> 15)) % t.slots;
   if (keys[slot] == key && (now - ats[slot]) < windowMs) return false;
   keys[slot] = key;
   ats[slot]  = now;
@@ -6216,13 +6220,33 @@ static bool bleBegin() {
   return bleStartScan();
 }
 
+// Bluetooth that did not start with the board used to stay off until the next
+// power-on. Tried again every 30 s, five times: a start that keeps failing would
+// only hold up the loop. Not while the Bluetooth board listens instead.
+static void bleRetryStart(uint32_t now) {
+  static uint8_t  tries  = 0;
+  static uint32_t lastAt = 0;
+  if (tries >= 5 || uploadPaused || !timeReached(now, lastAt + BLE_RETRY_MS)) return;
+#if ENABLE_LINK
+  if (linkBt.covering) return;
+#endif
+  lastAt = now;
+  ++tries;
+  // a start that failed half-way leaves the controller in a state init() refuses
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) esp_bt_controller_deinit();
+  bleReady = bleBegin();
+  if (bleReady) ++bleRestarts;
+  Console.printf("[BLE] start, try %u: %s\n", static_cast<unsigned>(tries + 1), bleReady ? "listening" : "failed");
+}
+
 // Restarts the scan if the controller stops it on its own, or if it claims
 // to be scanning but has delivered nothing for BLE_STALL_RESTART_MS.
 static void bleWatchdog(uint32_t now) {
   static uint32_t lastCheck    = 0;
   static uint32_t lastAdverts  = 0;
   static uint32_t lastProgress = 0;
-  if (!bleReady || !timeReached(now, lastCheck + BLE_WATCHDOG_MS)) return;
+  if (!bleReady) { bleRetryStart(now); return; }
+  if (!timeReached(now, lastCheck + BLE_WATCHDOG_MS)) return;
   // Paused for the home Wi-Fi: "not scanning" is as it should be. This used
   // to restart the scan within 5 s of the pause, so Bluetooth shared the
   // radio with the whole upload and update after all.
@@ -6265,6 +6289,7 @@ static void linkHandle(LinkPeer& peer, const LinkParser& p) {
   if (p.role() != peer.role) return;            // a frame from the other helper: crossed wires (it does not keep this one up)
   peer.lastAt = millis();
   peer.frames = peer.frames + 1;
+  if (p.type() == LINK_BLE_ADV || p.type() == LINK_WIFI_FRAME) peer.got = peer.got + 1;
   const uint8_t* d = p.payload();
   const size_t   n = p.len();
   switch (p.type()) {
@@ -6286,6 +6311,7 @@ static void linkHandle(LinkPeer& peer, const LinkParser& p) {
         portENTER_CRITICAL(&linkMux);
         memset(&peer.status, 0, sizeof(LinkStatus));
         memcpy(&peer.status, d, std::min(n, sizeof(LinkStatus)));
+        peer.gotThen = peer.got;
         portEXIT_CRITICAL(&linkMux);
         peer.statusAt = millis();
       }
@@ -6424,10 +6450,14 @@ static void linkBegin() {
   // own start-up text, which goes out on D6 (not wired).
   Serial0.setRxBufferSize(16384);
   Serial0.begin(LINK_BAUD, SERIAL_8N1, LINK_RX_BT_PIN, -1);
+  // Emptied at 64 of the chip's 128 bytes. The default, 120, left 8 bytes (40 us at
+  // 2 Mbaud) before some were lost, and a flash write can hold an interrupt up longer.
+  Serial0.setRxFIFOFull(64);
   // 5 GHz board <-> D9 / D8, and the same output on D0 for the Bluetooth board.
   Serial2.setRxBufferSize(16384);
   Serial2.setTxBufferSize(4096);
   Serial2.begin(LINK_BAUD, SERIAL_8N1, LINK_RX_C5_PIN, LINK_TX_PIN);
+  Serial2.setRxFIFOFull(64);
   esp_rom_gpio_pad_select_gpio(LINK_TX2_PIN);
   gpio_set_direction(static_cast<gpio_num_t>(LINK_TX2_PIN), GPIO_MODE_OUTPUT);
   esp_rom_gpio_connect_out_signal(LINK_TX2_PIN, U2TXD_OUT_IDX, false, false);
@@ -6489,6 +6519,7 @@ static void linkHealthTick(LinkPeer& p, bool up, uint32_t now) {
   LinkStatus st;
   portENTER_CRITICAL(&linkMux);
   st = p.status;
+  const uint32_t got = p.gotThen;
   portEXIT_CRITICAL(&linkMux);
   if (st.uptimeMs && st.uptimeMs != p.prev.uptimeMs) {
     if (p.havePrev) {
@@ -6499,7 +6530,9 @@ static void linkHealthTick(LinkPeer& p, bool up, uint32_t now) {
       add(p.tot.lost, st.dropped, p.prev.dropped);
       add(p.tot.cut, st.cut, p.prev.cut);
       add(p.tot.chFail, st.chFail, p.prev.chFail);
+      p.tot.got += got - p.prevGot;        // well under tot.sent: lost on the wire, which nothing counted
     }
+    p.prevGot = got;
     p.chFailMask |= st.chFailMask;
     p.prev = st;
     p.havePrev = true;
@@ -6520,8 +6553,9 @@ static void linkHealthTick(LinkPeer& p, bool up, uint32_t now) {
 // For a mark / sample header: " bt_heard=... bt_setup=ok" (nothing before it was ever heard).
 static void linkHealthPrint(Print& f, const LinkPeer& p, const char* tag, uint32_t badFrames) {
   if (!p.everUp) return;
-  f.printf(" %s_heard=%lu %s_sent=%lu %s_lost=%lu %s_cut=%lu %s_down_s=%lu %s_gone=%u %s_bad=%lu %s_setup=%s",
+  f.printf(" %s_heard=%lu %s_sent=%lu %s_got=%lu %s_lost=%lu %s_cut=%lu %s_down_s=%lu %s_gone=%u %s_bad=%lu %s_setup=%s",
            tag, static_cast<unsigned long>(p.tot.heard), tag, static_cast<unsigned long>(p.tot.sent),
+           tag, static_cast<unsigned long>(p.tot.got),
            tag, static_cast<unsigned long>(p.tot.lost), tag, static_cast<unsigned long>(p.tot.cut),
            tag, static_cast<unsigned long>(p.downMs / 1000UL), tag, static_cast<unsigned>(p.gone),
            tag, static_cast<unsigned long>(badFrames), tag, linkSetupName(p.setupFail));
@@ -11425,17 +11459,22 @@ void setup() {
     if (store) obsQueue = xQueueCreateStatic(obsQueueCap, sizeof(Observation), store, &obsQueueControl);
   }
   // The "reported this second" throttles: 8x bigger in PSRAM (tasks only touch them).
-  if (psramFound()) {
+  {
     ObsThrottle* all[] = {&wifiObsThrottle, &bleObsThrottle, &wifiCapThrottle
 #if ENABLE_LINK
                           , &linkWifiObsThrottle, &linkBleObsThrottle, &linkWifiCapThrottle
 #endif
                          };
     for (ObsThrottle* t : all) {
-      uint32_t* k = static_cast<uint32_t*>(ps_calloc(OBS_THROTTLE_SLOTS_PSRAM, sizeof(uint32_t)));
-      uint32_t* a = static_cast<uint32_t*>(ps_calloc(OBS_THROTTLE_SLOTS_PSRAM, sizeof(uint32_t)));
-      if (k && a) { t->key = k; t->at = a; t->slots = OBS_THROTTLE_SLOTS_PSRAM; }
-      else { free(k); free(a); }
+      for (const bool big : {true, false}) {
+        if (t->key || (big && !psramFound())) continue;
+        const uint32_t slots = big ? OBS_THROTTLE_SLOTS_PSRAM : OBS_THROTTLE_SLOTS;
+        const uint32_t caps  = (big ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT;
+        uint32_t* k = static_cast<uint32_t*>(heap_caps_calloc(slots, sizeof(uint32_t), caps));
+        uint32_t* a = static_cast<uint32_t*>(heap_caps_calloc(slots, sizeof(uint32_t), caps));
+        if (k && a) { t->slots = slots; t->at = a; t->key = k; }
+        else { free(k); free(a); }
+      }
     }
   }
 

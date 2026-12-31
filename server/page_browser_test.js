@@ -89,12 +89,14 @@ async function startReceiver(data) {
 // ---- the browser ----
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 let browser;
-async function open(size, { maps = true } = {}) {
+async function open(size, { maps = true, tiles = true } = {}) {
   const ctx = await browser.newContext({ ...SIZES[size], acceptDownloads: true });
   await ctx.route(u => u.origin !== base, r => {
     const u = new URL(r.request().url()), m = u.host === "unpkg.com" && u.pathname.match(/^\/leaflet@[\d.]+\/(dist\/[\w./-]+)$/);
     if (m && maps) return r.fulfill({ path: path.join(leaflet, m[1]), headers: { "Access-Control-Allow-Origin": "*" } });
-    if (u.host.endsWith("tile.openstreetmap.org")) return r.fulfill({ body: PIXEL, contentType: "image/png" });
+    // tiles = false: the answer is not a picture, so every tile fails as it would with no internet
+    if (u.host.endsWith("tile.openstreetmap.org")) return tiles ? r.fulfill({ body: PIXEL, contentType: "image/png" })
+      : r.fulfill({ body: "no internet", contentType: "text/plain" });
     return r.abort();
   });
   const page = await ctx.newPage();
@@ -336,6 +338,27 @@ async function withoutMaps() {
   await page.context().close();
 }
 
+// Tiles that never arrive (no internet): the map says so in its place instead of an empty box,
+// and the markers and lines still work (#6).
+async function tilesMissing() {
+  const page = await open("phone", { tiles: false });
+  await go(page, "allmap");
+  await page.locator("#map.leaflet-container").waitFor();                    // the map itself is still there
+  await has(page, "#allmap", "Map images did not load");                     // ... and it says so beside the legend
+  await page.locator("#map path.leaflet-interactive").first().waitFor();     // markers still drawn
+  await go(page, "drives/3");
+  await page.locator("#dmap.leaflet-container").waitFor();
+  await has(page, "#drives", "Map images did not load");
+  await page.locator("#dmap path.leaflet-interactive").first().waitFor();
+  page.errors = page.errors.filter(e => !/tile\.openstreetmap|ERR_FAILED/.test(e));   // the tiles' own failures are the point
+  // ... until some do: one lost tile among them is nothing to report
+  assert.strictEqual(await page.evaluate(() => { const m = document.createElement("div"); m.style.cssText = "width:9px;height:9px"; document.body.append(m);
+    const l = document.createElement("div"); l.id = "lgt"; document.body.append(l); const t = osmTiles(L.map(m), "#lgt"), n = () => l.querySelectorAll(".notiles").length;
+    t.fire("tileerror"); t.fire("tileerror"); const a = n(); t.fire("tileload"); const b = n(); t.fire("tileerror"); return [a, b, n()].join(); }), "1,0,0");
+  noErrors(page, "tiles missing");
+  await page.context().close();
+}
+
 // Search finds the words on the screen (a car's name, a kind's word, a tier's word), the search box
 // clears when a drive opens, and the new-marks notice survives opening Drives (#2, #5).
 async function searchAndSeen() {
@@ -410,7 +433,8 @@ async function searchAndSeen() {
                                  ["controls, phone", () => controls("phone")], ["controls, desktop", () => controls("desktop")],
                                  ["changes are saved", changes], ["uploads while the page is open", newUploads],
                                  ["search and seen", searchAndSeen],
-                                 ["no map library", withoutMaps]]) {
+                                 ["no map library", withoutMaps],
+                                 ["tiles missing", tilesMissing]]) {
       try { await check(); console.log("ok    " + name); }
       catch (e) { failed++; console.error(`FAIL  ${name}\n${e.stack}`); }
     }

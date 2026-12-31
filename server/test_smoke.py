@@ -650,6 +650,21 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     _saved = sorted(glob.glob(os.path.join(d, "*", "*_drive8_samples*.log")), key=os.path.getmtime)[-1]
     assert open(_saved, "rb").read() == _b1 + _b3                          # the others come back whole
     assert open(_saved + ".z", "rb").read() == bytes(_bad)                 # nothing is lost
+    # ... and the page is told: api/summary names the upload whose compressed form
+    # was damaged, and a fresh store over the same folder names it too — the raw
+    # copy is on disk, so the notice survives a restart (it is not remembered in
+    # the index, which the damaged upload went into like any other)
+    _dmg = json.loads(get("/api/summary")[1])["damaged"]
+    assert os.path.basename(_saved) in _dmg, _dmg
+    _s2 = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    assert os.path.basename(_saved) in _s2.summary()["damaged"]
+    # ... for a week: nothing can be done about an old one
+    _old = os.path.join(os.path.dirname(os.path.dirname(_saved)), "2020-01-02")
+    os.makedirs(_old, exist_ok=True)
+    open(os.path.join(_old, "010203_drive1_samples.log.z"), "wb").close()
+    assert not any(x.startswith("010203") for x in Store(_s2.data, receiver.STORE.vendors, log=lambda *a: None).summary()["damaged"])
+    os.remove(os.path.join(_old, "010203_drive1_samples.log.z"))
+    os.rmdir(_old)
     # ... and the kept copy can be fetched: the files page links it, always as a download
     _zrel = "/" + os.path.relpath(_saved + ".z", d).replace(os.sep, "/")
     assert f'href="{_zrel}"'.encode() in get("/files")[1]
@@ -4983,3 +4998,52 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert _got, "the upload that could not be read was never tried again:\n" + _out
     assert "could not read" in _out and "read the upload that could not be read before" in _out, _out
 print("unread uploads: a file that could not be read at ingest is tried again in the background, not skipped for good")
+
+# Analysis > Silenced at a press: the devices the board was hearing but kept
+# quiet at a police press — what was heard (both cars, drive numbers above
+# 1,000,000), what is left out, and the reason the receiver gives for each.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    os.environ["AIRWATCH_DB"] = os.path.join(d, "sil.db")
+    day = os.path.join(d, "2026-12-16")
+    os.makedirs(day)
+    # car 1 (drive 1000007): a police press with a quiet-list router heard 30 s in;
+    # another quiet router 5 minutes after it (out of the window); and a quiet
+    # device right after a "nothing there" press (not a police press: left out)
+    open(os.path.join(day, "120000_drive1000007_marks.log"), "w").write(
+        '#MARK drive=1000007 mark=1 saw=POLICE type=DURING_ALERT uptime=100s heard=1 obs_dropped=0 '
+        'time=2026-12-16T12:00:00Z lat=40.50000 lon=-75.50000 mph=30 alerting=LOW lead="Cradlepoint GW"\n'
+        '#MARK drive=1000007 mark=2 saw=NOTHING type=NO_ALERT uptime=280s heard=1 obs_dropped=0 '
+        'time=2026-12-16T12:03:00Z lat=40.50000 lon=-75.50000 mph=0 alerting=NONE\n')
+    open(os.path.join(day, "120000_drive1000007_alerts.log"), "w").write(
+        'A drive=1000007 up=110 time=2026-12-16T12:00:30Z tier=QUIET src=WIFI mac=00:30:44:11:22:33 best=-70 ch=6 dur=3 seen=3 label="Cradlepoint E-series" why=[PRF_LO|]\n'
+        'A drive=1000007 up=290 time=2026-12-16T12:03:10Z tier=QUIET src=WIFI mac=00:30:44:11:22:55 best=-70 ch=6 dur=3 seen=3 label="Cradlepoint E-series" why=[PRF_LO|]\n'
+        'A drive=1000007 up=190 time=2026-12-16T12:05:00Z tier=QUIET src=WIFI mac=00:30:44:11:22:44 best=-70 ch=6 dur=3 seen=3 label="Cradlepoint E-series" why=[PRF_LO|]\n')
+    # car 2 (drive 2000003): a police press with a fleet network 20 s in; the same
+    # minute on another drive of the same car does not count
+    open(os.path.join(day, "121000_drive2000003_marks.log"), "w").write(
+        '#MARK drive=2000003 mark=1 saw=POLICE type=DURING_ALERT uptime=50s heard=1 obs_dropped=0 '
+        'time=2026-12-16T12:10:00Z lat=40.60000 lon=-75.60000 mph=20 alerting=LOW lead="HenricoFire"\n')
+    open(os.path.join(day, "121000_drive2000003_alerts.log"), "w").write(
+        'A drive=2000003 up=60 time=2026-12-16T12:10:20Z tier=IGNORED_FLEET src=WIFI mac=00:30:44:55:66:77 best=-65 ch=11 dur=4 seen=3 label="HenricoFire" ssid="HenricoFire" why=[FLEET_SSID|]\n'
+        'A drive=2000009 up=60 time=2026-12-16T12:10:10Z tier=QUIET src=WIFI mac=00:30:44:99:88:77 best=-70 ch=1 dur=3 seen=3 label="Cradlepoint E-series" why=[PRF_LO|]\n')
+    st = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+    st.ingest_all()
+    rows = st.silenced_during_police()
+    assert [(r["mac"], r["drive"], r["tier"]) for r in rows] == [
+        ("00:30:44:55:66:77", 2000003, "IGNORED_FLEET"), ("00:30:44:11:22:33", 1000007, "QUIET")], rows
+    assert not any(r["mac"] in ("00:30:44:11:22:44", "00:30:44:11:22:55", "00:30:44:99:88:77") for r in rows), rows
+    # the receiver's answer, at api/silenced: what was heard, and why it was quiet
+    # (the quiet list and the board's fleet rules), newest first
+    import receiver as _rx11
+    _rx11.QUIET, _rx11.KEEP = os.path.join(d, "quiet.txt"), os.path.join(d, "keep.txt")
+    open(_rx11.QUIET, "w").write("00:30:44:11:22:33@40.50000,-75.50000  # shop router\n")
+    _rx11.STORE, _rx11.UI_OPEN = st, True
+    _srv11 = _rx11.ThreadingHTTPServer(("127.0.0.1", 0), _rx11.Handler)
+    threading.Thread(target=_srv11.serve_forever, daemon=True).start()
+    with urllib.request.urlopen(f"http://127.0.0.1:{_srv11.server_port}/api/silenced") as r:
+        api = json.loads(r.read())
+    assert [(e["mac"], e["drive"]) for e in api] == [("00:30:44:55:66:77", 2000003), ("00:30:44:11:22:33", 1000007)], api
+    assert api[1]["why"] == "on the quiet list" and api[0]["why"] == "a fire, ambulance or bus network", api
+    assert "vendor" in api[1] and api[1]["mark"], api
+    del os.environ["AIRWATCH_DB"]
+print("silenced at a press: what was held back at a police press, on both cars, and why")

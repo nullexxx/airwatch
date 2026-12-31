@@ -127,5 +127,47 @@ const text = h => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   try { await run("LOADERS.home()"); } catch (e) { threw = e; }
   assert(threw, "Home should fail when every part fails");
   ctx.fetch = realFetch;
+  // (7b) the builder checks in every 30 minutes: three hours without one is a builder that has stopped
+  const staleAt = new Date(Date.now() - 3.5 * 3600e3).toISOString(), freshAt = new Date(Date.now() - 1000).toISOString();
+  const bp = fw => run(`boardProblems(${JSON.stringify(fw)},[],[],[],[]).map(p=>p.html).join(" ")`);
+  assert(bp({ builder: { at: staleAt, result: "up to date" } }).includes("builder has stopped"),
+    "a builder that has not checked in for 3.5 hours is not named as stopped");
+  assert(!bp({ builder: { at: freshAt, result: "up to date" } }).includes("builder has stopped"),
+    "a builder that checked in a second ago is named as stopped");
+  assert(!bp({ builder: { at: staleAt, result: "failed", error: "boom" } }).includes("builder has stopped"),
+    "a builder that already shows its error is named as stopped too");
+  assert(!bp({}).includes("builder has stopped"), "no builder at all is named as stopped (the page says so itself)");
+  // (8) an upload whose compressed form arrived damaged is named on the Board (and Home), from the
+  // raw copies kept on disk — api/summary's "damaged", not anything the index remembers
+  const dmg = sm => run(`boardProblems({},[],[],[],[],${JSON.stringify(sm)}).map(p=>p.html).join(" ")`);
+  assert(dmg({ damaged: ["030415_drive8_samples.log"] }).includes("partly damaged"),
+    "a damaged upload is not named");
+  assert(!dmg({ damaged: [] }).includes("partly damaged"), "an empty damaged list is named");
+  assert(!dmg({}).includes("partly damaged"), "no damaged list at all is named");
+  answers["api/summary"] = { by_kind: {}, files: 1, drives: 3, damaged: ["030415_drive8_samples.log"] };
+  shown.length = 0;
+  await ctx.page.LOADERS.board();
+  assert(shown.join(" ").includes("partly damaged"), "Board does not show the damaged upload");
+  answers["api/summary"] = { by_kind: {}, files: 1, drives: 3 };
+  // (11) Analysis > Silenced at a press: devices heard but kept quiet at a police press,
+  // by car name, escaped, with the reason
+  answers["api/silenced"] = [
+    { mac: "00:30:44:55:66:77", drive: B, time: at, tier: "IGNORED_FLEET", label: "HenricoFire", ssid: "HenricoFire", vendor: "unknown", why: "a fleet network the board silences" },
+    { mac: "00:30:44:11:22:33", drive: A, time: at, mark: 2, tier: "QUIET", label: "<img src=x onerror=alert(1)>", vendor: "(random)", why: "on the quiet list" }];
+  shown.length = 0;
+  await ctx.page.LOADERS.silenced();
+  const sil = shown.join(" ");
+  assert(sil.includes("Silenced while you pressed police"), "the Silenced-at-a-press view is not shown");
+  assert(sil.includes("00:30:44:11:22:33") && sil.includes("on the quiet list"), "the silenced device and its reason are not shown");
+  assert(sil.includes(">Beta drive 4</a>"), "the second car's drive is not shown by its car name");
+  assert(sil.includes("press 2"), "the press is not named");
+  assert(!sil.includes("<img src=x") && sil.includes("&lt;img"), "a device label is shown as HTML instead of text");
+  answers["api/silenced"] = [];
+  shown.length = 0;
+  await ctx.page.LOADERS.silenced();
+  assert(shown.join(" ").includes("Nothing was held back"), "the empty state is not shown");
+  // (9) "Time to alert" renamed: the page says how long after its first recorded frame a device alerted
+  assert(!/time to alert/i.test(html), "the page still says 'Time to alert'");
+  assert(/how long after its first recorded frame/i.test(html), "the page does not say what the time is measured from");
   console.log("review page, two cars: drives shown by car and own number");
 })().catch(e => { console.error(e.message); process.exit(1); });

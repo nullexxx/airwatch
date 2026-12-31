@@ -916,6 +916,28 @@ def auto_quiet_read():
             "units": known_units_list(), "forgotten": forget_read(), "spots": STORE.police_spots()}
 
 
+def silenced_read():
+    """Analysis > Silenced at a press: devices the board was hearing that it kept
+    quiet at a police press, and why. The lists come from the same places the
+    quiet answers come from, so the reason matches what silenced them."""
+    manual = {e["mac"]: "on the quiet list" for e in quiet_read()}
+    auto = {e["mac"]: "quieting itself (always at the same spot)" for e in auto_quiet_list()}
+    fleet = STORE.fleet_macs()
+    rows = []
+    for s in STORE.silenced_during_police():
+        m = s["mac"]
+        if m in manual:
+            why = manual[m]
+        elif m in auto:
+            why = auto[m]
+        elif m in fleet:
+            why = "a fire, ambulance or bus network"
+        else:
+            why = "silenced by a quiet setting"
+        rows.append({**s, "why": why})
+    return rows
+
+
 def quiet_write(entries):
     lines = ["# Quiet routers from the review page. The board fetches this list on each",
              "# arrival home; each is silent only within 300 m of its spot. MAC@lat,lon  # note"]
@@ -1701,6 +1723,7 @@ class Handler(BaseHTTPRequestHandler):
             "api/summary": STORE.summary, "api/marks": lambda: marks_filtered(q), "api/journal": lambda: journal_filtered(q),
             "api/repeat": STORE.repeat, "api/fixed": STORE.fixed, "api/police": STORE.police,
             "api/map": STORE.map, "api/drives": drives_with_cars, "api/finder": STORE.finder, "api/cars": cars_list,
+            "api/silenced": silenced_read,
             "api/drops": lambda: drops_filtered(q), "api/firmware": firmware_status, "api/quiet": quiet_read,
             "api/autoquiet": auto_quiet_read,
             "api/resets": resets_read, "api/homelog": lambda: homelog_read(_q_int(q, "drive")), "api/scorecard": STORE.scorecard, "api/performance": STORE.performance, "api/arrivals": lambda: cleared_flag("arrivals", arrivals_read()),

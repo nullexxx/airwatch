@@ -1698,6 +1698,10 @@ class Store:
                 "vendors_loaded": bool(self.vendors.mac),
                 # uploads saved but not in the index (name only: the folder is the server's business)
                 "unread": sorted(os.path.basename(p) for p in self.unread),
+                # uploads of the last 7 days that could be unpacked only in part: the raw
+                # .log.z kept beside the text says which (older ones: nothing to be done)
+                "damaged": sorted(os.path.basename(p)[:-2] for p in glob.glob(os.path.join(self.data, "*", "*.log.z"))
+                                  if os.path.basename(os.path.dirname(p)) >= local_day(_iso(time.time() - 7 * 86400, 0))),
             }
 
     # A helper board's capture over a drive is incomplete (the review page says so,
@@ -1779,6 +1783,56 @@ class Store:
                         "police_maker": any(h in v.upper() for v in vendors for h in POLICE_HINTS)})
         out.sort(key=lambda e: (not e["silenced"], not e["word_continues"], -e["drives"], e["name"]))
         return out[:300]
+
+    @cached
+    def fleet_macs(self):
+        """Every MAC the board silenced as a fleet network (Fire/EMS/transit/school):
+        the devices behind fleet_names(), and any quiet alert the journal says ended
+        as a fleet one. Same rows fleet_names() counts as silenced."""
+        with self.db() as c:
+            return {r["mac"] for r in c.execute(
+                "SELECT DISTINCT mac FROM lines WHERE alerted = 'IGNORED_FLEET' OR tier = 'IGNORED_FLEET' "
+                "UNION SELECT DISTINCT mac FROM alerts WHERE ended = 'fleet' OR tier = 'IGNORED_FLEET'")}
+
+    @cached
+    def silenced_during_police(self):
+        """Devices the board was hearing but kept quiet while the owner pressed
+        "police" (Analysis > Silenced at a press): a quiet line or quiet journal
+        alert on the same drive within ENCOUNTER_GAP_S (2 minutes) of a police
+        press. One row per device per press. Which quiet setting held it back is
+        the receiver's to say (it has the quiet lists); this is what was heard."""
+        with self.db() as c:
+            saw = self._saw(c)
+            presses = [(r["id"], r["drive"], _epoch(r["time"]), r["mark"])
+                       for r in c.execute("SELECT id, drive, mark, time, saw FROM marks")
+                       if (r["saw"] if r["saw"] == "AUTO" else saw.get((r["drive"], r["mark"]), r["saw"])) == "POLICE"]
+            presses = [p for p in presses if p[2] is not None]
+            if not presses:
+                return []
+            quiet = []
+            for r in c.execute("SELECT l.mac, l.tier, l.alerted, l.label, l.ssid, l.name, m.drive, m.time "
+                               "FROM lines l JOIN marks m ON m.id = l.mark_id "
+                               "WHERE l.tier IN ('QUIET','IGNORED_FLEET') OR l.alerted IN ('QUIET','IGNORED_FLEET')"):
+                quiet.append(dict(r))
+            for r in c.execute("SELECT mac, tier, label, ssid, drive, time FROM alerts "
+                               "WHERE tier IN ('QUIET','IGNORED_FLEET')"):
+                quiet.append(dict(r))
+            out, seen = [], set()
+            for s in quiet:
+                t = _epoch(s["time"])
+                if t is None:
+                    continue
+                for pid, pdrv, pt, no in presses:
+                    if pdrv != s["drive"] or abs(t - pt) > ENCOUNTER_GAP_S:
+                        continue
+                    if (s["mac"], pid) in seen:
+                        continue          # heard under the press and in the journal: one row
+                    seen.add((s["mac"], pid))
+                    out.append({"mac": s["mac"], "drive": s["drive"], "time": s["time"], "mark": no,
+                                "tier": s["tier"] or s["alerted"], "label": s["label"], "ssid": s["ssid"],
+                                "name": s.get("name"), "vendor": self.vendor(s["mac"])})
+            out.sort(key=lambda r: (r["time"] or "", r["mac"]), reverse=True)
+            return out[:200]
 
     def drops(self, drive=None):
         """The newest 30 drives of each car (the Board tab), from _drops_all().

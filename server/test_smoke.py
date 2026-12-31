@@ -1992,9 +1992,10 @@ def _fr_mark(drv, mk, saw, up, lat, lines):
     return (f"#MARK drive={drv} mark={mk} saw={saw} type=NO_ALERT uptime={up}s heard={len(lines)} obs_dropped=0 "
             f"time=2026-12-01T15:00:00Z lat={lat:.5f} lon=-77.50000 mph=30 alerting=NONE\n" + "".join(lines))
 
-def _fr_sample(drv, n, up, lat, lines):
-    return (f"#SAMPLE drive={drv} n={n} type=NO_ALERT uptime={up}s heard={len(lines)} "
-            f"time=2026-12-01T15:00:00Z lat={lat:.5f} lon=-77.50000 mph=30 alerting=NONE\n" + "".join(lines))
+def _fr_sample(drv, n, up, lat, lines, typ="NO_ALERT"):
+    return (f"#SAMPLE drive={drv} n={n} type={typ} uptime={up}s heard={len(lines)} "
+            f"time=2026-12-01T15:00:00Z lat={lat:.5f} lon=-77.50000 mph=30 "
+            f"alerting={'LOW' if typ == 'DURING_ALERT' else 'NONE'}\n" + "".join(lines))
 
 def _fr_seen(drv, stays):
     return (f"#SEEN drive={drv} n=1 uptime=9000s lines={len(stays)} total={len(stays)} lost=0\n" + "".join(stays))
@@ -2097,10 +2098,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     assert _st.backtest("Network name", "PressApart")["places"]["here_of"] == 0
     del os.environ["AIRWATCH_DB"]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-    # A device that alerted during a pass does not count against its own details: the
-    # pass is dropped for those alone (neither a hit nor a pass), the other devices of
-    # a LOW-alerting pass count, and a HIGH alert drops the whole pass: police may
-    # really have been there.
+    # Only a HIGH alert says the police may really have been there: it drops the whole
+    # pass (drive 942's). A device that alerted LOW during a pass is heard without
+    # police like any other, and so are the pass's other devices.
     _st = _fr_store(d, "fr6.db", [
         ("marks", _fr_mark(941, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:85:00:01", "LowDev"),
                                                          _fr_line("00:30:44:85:00:02", "MidDev"),
@@ -2119,14 +2119,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
                                   _fr_stay("00:30:44:86:00:05", "FillerD", 5120)])),
     ])
     _c = {c["value"]: c for c in _st.finder()["candidates"] if c["type"] == "Network name"}
-    assert (_c["LowDev"]["here_hits"], _c["LowDev"]["here_of"]) == (0, 0), _c["LowDev"]
+    # LowDev alerted LOW during the pass: still "heard without police" (only HIGH drops).
+    assert (_c["LowDev"]["here_hits"], _c["LowDev"]["here_of"]) == (1, 1), _c["LowDev"]
     # MidDev: the HIGH pass is gone whole - no opportunity for any of its details
     # (counting it there would make MidDev's here_of 2 instead of 1).
     assert (_c["MidDev"]["here_hits"], _c["MidDev"]["here_of"]) == (1, 1), _c["MidDev"]
     assert (_c["HighDev"]["here_hits"], _c["HighDev"]["here_of"]) == (0, 1), _c["HighDev"]
     _bt = _st.backtest("Network name", "MidDev")["places"]
     assert (_bt["here"], _bt["here_of"]) == (1, 1), _bt
-    assert _st.backtest("Network name", "LowDev")["places"]["here"] == 0
+    # ... and LowDev's LOW alert no longer voids its own pass either.
+    assert _st.backtest("Network name", "LowDev")["places"]["here"] == 1
     del os.environ["AIRWATCH_DB"]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     # "Nothing there" presses inside a record pass are that same pass, counted once
@@ -2187,8 +2189,105 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     _c = _fr_cand(_st, "ParkSpot")
     assert (_c["here_hits"], _c["here_of"]) == (1, 1), _c
     del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # Only a HIGH alert says the police may have been there: its stretch is left out
+    # of the record's baseline. A LOW alert's stretch is still "everywhere else": the
+    # stay that alerted LOW here counts, so BaseNet looks common elsewhere and its
+    # lift at the press drops. (On the old code the stay's two windows were cut out
+    # and base_hits was 0.)
+    _st = _fr_store(d, "fr10.db", [
+        ("marks", _fr_mark(981, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8B:00:01", "BaseNet")])),
+        ("alerts", 'A drive=982 up=1000 time=2026-12-01T15:00:00Z tier=LOW src=WIFI mac=00:30:44:8B:00:01 best=-60 ch=6 '
+                   'dur=10 seen=5 label="x" why=[PRF_LO|]\n'),
+        # far from the press (no pass of its own), spanning the two 30 s windows 990-1020 s
+        ("seen", _fr_seen(982, [_fr_stay("00:30:44:8B:00:01", "BaseNet", 990, dur=30, lat=37.6)])),
+    ])
+    _c = _fr_cand(_st, "BaseNet")
+    assert _c["base_hits"] == 2, _c
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A background sample taken while something was alerting is left out of the
+    # backtester too, as in finder(): it would count the alerting device against
+    # itself, and it is no pass without police. (On the old code the sample was
+    # counted: samples 1 of 1, and a "here" pass for the press.)
+    _st = _fr_store(d, "fr11.db", [
+        ("marks", _fr_mark(991, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8C:00:01", "DuringNet")])),
+        ("samples", _fr_sample(992, 1, 5600, 37.5, [_fr_line("00:30:44:8C:00:01", "DuringNet")], typ="DURING_ALERT")),
+    ])
+    _bt = _st.backtest("Network name", "DuringNet")
+    assert _bt["samples"] == {"total": 0, "matched": 0}, _bt["samples"]
+    assert _bt["places"]["here"] == 0, _bt["places"]
+    # and the finder never counted it either: no baseline hit, no pass
+    _c = _fr_cand(_st, "DuringNet")
+    assert (_c["base_hits"], _c["here_of"]) == (0, 0), _c
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # Two presses at one place, one later drive: its one pass counts once however
+    # many presses it is near (the passes are a set, keyed per drive), and the
+    # background sample of that same pass is not a second one. Two passes of the
+    # later drive, though, are two (see fr4): the place, not the press, is counted.
+    _st = _fr_store(d, "fr12.db", [
+        ("marks", _fr_mark(981, 1, "POLICE", 600, 37.5, [_fr_line("00:30:44:8D:00:01", "PressNet")])
+                 + _fr_mark(981, 2, "POLICE", 900, 37.5, [_fr_line("00:30:44:8D:00:01", "PressNet")])
+                 + _fr_sample(980, 9, 5000, 37.5, [_fr_line("00:30:44:8D:00:01", "PressNet")])),
+        ("seen", _fr_seen(980, [_fr_stay(f"00:30:44:8D:0{i}:00", "PressNet" if i == 0 else "FillerH", 5000 + 30 * i)
+                                for i in range(5)])),
+    ])
+    _c = _fr_cand(_st, "PressNet")
+    assert (_c["here_hits"], _c["here_of"]) == (1, 1), _c
+    _bt = _st.backtest("Network name", "PressNet")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (1, 1), _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A stay near the place that overlaps a HIGH alert of its drive is no evidence
+    # the device belongs to the place: the police may really have been there. The
+    # device then counts as its own at the press. (On the old code the stay made the
+    # device part of the place: own_places 0.)
+    _st = _fr_store(d, "fr13.db", [
+        ("marks", _fr_mark(986, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8E:00:00", "ResidentNet")])),
+        ("alerts", 'A drive=987 up=5010 time=2026-12-01T15:00:00Z tier=HIGH src=WIFI mac=00:30:44:8E:00:0F best=-60 ch=6 '
+                   'dur=30 seen=5 label="x" why=[PRF_LO|]\n'),
+        ("seen", _fr_seen(987, [_fr_stay("00:30:44:8E:00:00", "ResidentNet", 5000)]
+                          + [_fr_stay(f"00:30:44:8E:02:0{i}", "FillerJ", 5000 + 30 * i) for i in range(1, 4)])),
+    ])
+    _c = _fr_cand(_st, "ResidentNet")
+    assert _c["own_places"] == 1, _c
+    _bt = _st.backtest("Network name", "ResidentNet")["places"]
+    assert _bt["own"] == 1, _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # A device heard at a press of its drive is that drive's own for EVERY detail,
+    # not only the one it matched there: the sample's hearing of SharedNet on M1
+    # (heard at drive 983's press only as OtherNet) is no "here without police".
+    # The backtester now excludes it as the finder's does. (On the old code the
+    # backtester counted the sample: here 1 of 1.)
+    _st = _fr_store(d, "fr14.db", [
+        ("marks", _fr_mark(983, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8F:00:01", "OtherNet")])
+                 + _fr_mark(984, 1, "POLICE", 900, 37.5, [_fr_line("00:30:44:8F:00:02", "SharedNet")])
+                 + _fr_sample(983, 9, 5000, 37.5, [_fr_line("00:30:44:8F:00:01", "SharedNet")])),
+    ])
+    _c = _fr_cand(_st, "SharedNet")
+    assert (_c["here_hits"], _c["here_of"]) == (0, 0), _c
+    _bt = _st.backtest("Network name", "SharedNet")["places"]
+    assert (_bt["here"], _bt["here_of"]) == (0, 0), _bt
+    del os.environ["AIRWATCH_DB"]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+    # The board leaves phone-type adverts out of its background samples, so a sample
+    # past the place without one says nothing: not counted, by the finder or the
+    # backtester (which counted it: here 0 of 1).
+    _st = _fr_store(d, "fr15.db", [
+        ("marks", _fr_mark(985, 1, "POLICE", 900, 37.5, [
+            'BLE 4A:11:22:33:44:55 rssi=-60 secs=8 ago=500ms first=700000ms addr=random name="PhoneThing" cid=004C\n'])
+                 + _fr_sample(988, 9, 5000, 37.5, [_fr_line("00:30:44:90:00:02", "OtherNet")])),
+    ])
+    _c = next(c for c in _st.finder()["candidates"] if c["value"] == "PhoneThing")
+    _bt = _st.backtest("Bluetooth name", "PhoneThing")["places"]
+    assert (_c["here_hits"], _c["here_of"]) == (_bt["here"], _bt["here_of"]) == (0, 0), (_c, _bt)
+    del os.environ["AIRWATCH_DB"]
 print("finder's passes from the full record: one pass however long the stop, none near its own drive's press, "
-      "an alerting device dropped for its own details, a HIGH alert dropping the pass, 'nothing there' presses inside it, devices in the car not stretching it")
+      "a LOW-alerting device still heard without police, a HIGH alert dropping the pass, 'nothing there' presses inside it, "
+      "devices in the car not stretching it, a LOW alert's stretch still baseline, "
+      "several presses at one place counting one later pass once")
 _V = "00:0A:0B:11:22:33"
 def _ws_press(n, mac, label, ssid, why, kind="ALERT"):
     return (f'#MARK drive={n} mark=1 saw=POLICE type=DURING_ALERT uptime=305s heard=0 lat=37.50010 lon=-77.50000 mph=60 '

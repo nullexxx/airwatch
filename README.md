@@ -23,6 +23,11 @@ it hears. The one exception is the web page, which needs the board's own Wi-Fi
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/images/airwatch-3board.jpg" width="340" alt="The three-board AirWatch in its printed case: three antennas along the top edge, the screen in the middle of the front"><br>
+  <b>The three-board version</b>, one antenna for each board: 2.4 GHz Wi-Fi, Bluetooth and 5 GHz Wi-Fi.
+</p>
+
 > Detections are guesses from radio signatures, not proof. Expect some false
 > alarms and some misses. The mark button and the logs exist so you can tell which
 > is which and tune the signatures. Check your local laws, and don't fiddle with it
@@ -817,6 +822,8 @@ openscad -o lid.stl -D 'part="lid"' case/airwatch_case.scad
 `part="assembly"` previews the case with stand-in parts.
 
 ### Three-board case (draft)
+
+(Photo: [docs/images/airwatch-3board.jpg](docs/images/airwatch-3board.jpg).)
 
 `case/airwatch3_case.scad` is the case for the three-board build in
 [docs/perfboard.md](docs/perfboard.md): one 7 × 9 cm perfboard, used whole, with the

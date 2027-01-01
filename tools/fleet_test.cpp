@@ -124,6 +124,20 @@ int main(int argc, char** argv) {
     ++wrong;
     std::cerr << "asked: nothing (nullptr) should weigh 0\n";
   }
+  // A building's own name gives one tick; with an agency's word or any other target in it, it does not.
+  const struct { const char* name; bool building; } names[] = {
+    {"govt", true}, {"Govt", true}, {"Henrico-govt", true}, {"Virginia_Hotspot", true},
+    {"VSP-govt", false}, {"govt PD", false}, {"Sheriff govt", false}, {"IBR600-govt", false},
+    {"Virginia_Hotspot SHERIFF", false}, {"HomeNetwork", false},
+  };
+  for (const auto& c : names) {
+    std::string up = c.name;
+    for (char& ch : up) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+    if (isBuildingName(matchSSID(up.c_str()), c.name) != c.building) {
+      ++wrong;
+      std::cerr << "building: \"" << c.name << "\" should be " << c.building << "\n";
+    }
+  }
   // Labels: "Govt laptop" is the generic placeholder (isGenericGovtLabel);
   // the LOW agency labels (isAgencyLabel) identify better than it. Each
   // agency label must also be a label in ssidTargets, so that renaming it

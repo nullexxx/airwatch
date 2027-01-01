@@ -749,6 +749,7 @@ constexpr int HOME_WEAK_RSSI = -67;
 #define WEB_TX_POWER_ROAD  WIFI_POWER_7dBm
 #define RESET_LOG_PATH     "/resets.log"
 #define HOME_LOG_PATH      "/home.log"      // why it joined / waited / left at home (uploaded as kind=homelog)
+#define HOME_LOG_OLD_PATH  "/home.old"      // ... the full one before it
 constexpr size_t   HOME_LOG_MAX               = 8 * 1024;
 constexpr size_t   RESET_LOG_MAX              = 8 * 1024;
 
@@ -1066,7 +1067,8 @@ struct Sighting {
   bool        quiet;       // that network name is on the quiet list
   bool        needsSecond; // HIGH evidence that counts as LOW until heard twice
   bool        site;        // an LE site's own network at its spot (silent; journal quiet=site)
-  bool        fire;        // it searches for a fire department's network (silent; journal quiet=fire)
+  bool        fire;        // it searches for a fire department's or a shop's network (silent, this device alone;
+                           // journal quiet=fire / quiet=scanner)
   const char* ssid;        // network name it broadcast (printable), or nullptr
   const char* asked;       // network name it searched for (probe request), or nullptr
   const char* wps;         // WPS field that matched, or nullptr
@@ -1230,6 +1232,7 @@ const Note JINGLE_BEAT_HIGH[] = {{2800, 30, 70}, {2800, 30, 0}};
 const Note JINGLE_BEAT_LOW[]  = {{1600, 30, 0}};
 const Note JINGLE_SPOT[]      = {{2600, 12, 70}, {2600, 12, 70}, {2600, 12, 0}};  // three soft ticks: known police spot ahead
 const Note JINGLE_MARK[]      = {{1200, 300, 0}};                  // one long beep: mark saved
+const Note JINGLE_NOT_SAVED[] = {{500, 120, 80}, {500, 120, 80}, {500, 120, 80}, {500, 120, 0}}; // four low beeps: mark NOT saved
 const Note JINGLE_MUTE[]      = {{3000, 60, 50}, {2400, 60, 50}, {1800, 140, 0}}; // falling: muted
 const Note JINGLE_UNMUTE[]    = {{1800, 60, 50}, {2400, 60, 50}, {3000, 140, 0}}; // rising: sound on
 const Note JINGLE_ROAD[]      = {{1800, 60, 60}, {2400, 60, 60}, {3000, 60, 0}}; // three rising: road access starting
@@ -3825,7 +3828,10 @@ static void homeLog(uint32_t now, const char* fmt, ...) {
   File f = LittleFS.open(HOME_LOG_PATH, FILE_READ);
   const size_t size = f ? f.size() : 0;
   if (f) f.close();
-  if (size > HOME_LOG_MAX) LittleFS.remove(HOME_LOG_PATH);
+  if (size > HOME_LOG_MAX) {             // full: kept as the older half (all of it used to go)
+    LittleFS.remove(HOME_LOG_OLD_PATH);
+    if (!LittleFS.rename(HOME_LOG_PATH, HOME_LOG_OLD_PATH)) LittleFS.remove(HOME_LOG_PATH);
+  }
   f = LittleFS.open(HOME_LOG_PATH, FILE_APPEND);
   if (!f) return;
   char when[24] = "";
@@ -3919,8 +3925,16 @@ static void parseHomeBssids(const char* list) {
 
 #if ENABLE_MARK_LOG
 
+// The partition's size never changes, and LittleFS.totalBytes() walks the whole
+// file system to answer, like usedBytes(): asked once.
+static size_t markLogTotalBytes() {
+  static size_t total = 0;
+  if (!total) total = LittleFS.totalBytes();
+  return total;
+}
+
 static size_t markLogFreeBytes() {
-  const size_t total = LittleFS.totalBytes();
+  const size_t total = markLogTotalBytes();
   const size_t used  = LittleFS.usedBytes();
   return (total > used) ? (total - used) : 0;
 }
@@ -3947,7 +3961,7 @@ static void markLogRefreshUsage() {
 
 static size_t markLogFreeEstimate() {
   if (!markLogRefreshedAt || (millis() - markLogRefreshedAt) >= MARK_LOG_USAGE_REFRESH_MS) markLogRefreshUsage();
-  const size_t total = LittleFS.totalBytes();
+  const size_t total = markLogTotalBytes();
   const size_t used  = markLogUsedAtRefresh + markLogAppendedSince;
   return (total > used) ? (total - used) : 0;
 }
@@ -3958,7 +3972,7 @@ static void markLogNoteAppended(size_t bytes) {
 }
 
 static void markLogSetPercent(size_t used) {
-  const size_t total = LittleFS.totalBytes();
+  const size_t total = markLogTotalBytes();
   const size_t usable = (total > MARK_LOG_RESERVE_BYTES) ? (total - MARK_LOG_RESERVE_BYTES) : 0;
   const uint8_t was = markLogPercent;
   if (usable == 0 || used >= usable) markLogPercent = 100;
@@ -4487,7 +4501,7 @@ static void seenWriteBlock(uint32_t now) {
   seenPending.clear();
   const uint32_t lines = seenWriting.lines;
   bool stored = false;
-  if (markLogFreeBytes() > seenFloorBytes(LittleFS.totalBytes(), MARK_LOG_RESERVE_BYTES)) {   // room is kept for marks and alerts
+  if (markLogFreeBytes() > seenFloorBytes(markLogTotalBytes(), MARK_LOG_RESERVE_BYTES)) {   // room is kept for marks and alerts
     LogWriter f(SEEN_PATH, SEEN_Z_PATH);
     if (f.ok() && f.compressed()) {
       char tag[100];
@@ -4581,7 +4595,7 @@ static bool saveMark(uint32_t now, bool sawNothing, bool followUp, bool sample,
 
   if (sample) {        // samples stop first: past their cap, or when room is getting short for marks
     if (logFileSize(SAMPLES_PATH) + logFileSize(SAMPLES_Z_PATH) >= SAMPLES_FILE_MAX ||
-        markLogFreeBytes() <= samplesFloorBytes(LittleFS.totalBytes(), MARK_LOG_RESERVE_BYTES)) return false;   // until uploaded
+        markLogFreeBytes() <= samplesFloorBytes(markLogTotalBytes(), MARK_LOG_RESERVE_BYTES)) return false;   // until uploaded
   }
   LogWriter f(sample ? SAMPLES_PATH : MARK_LOG_PATH, sample ? SAMPLES_Z_PATH : MARKS_Z_PATH);
   if (!f.ok()) return false;
@@ -4844,6 +4858,27 @@ static void printMarkLog() {
 static uint32_t lastMarkAt = 0;
 static bool     everMarked = false;
 
+// Bytes of logs still on the board. A log is deleted once the receiver has it, so
+// with a receiver at home this is what ERASE would lose.
+static size_t logsOnBoard() {
+  size_t n = 0;
+  for (const char* p : {MARK_LOG_PATH, MARKS_PENDING_PATH, MARKS_Z_PATH, MARKS_Z_PENDING_PATH, JOURNAL_OLD_PATH,
+                        ALERTS_PENDING_OLD_PATH, JOURNAL_PATH, ALERTS_PENDING_PATH, SAMPLES_PATH, SAMPLES_PENDING_PATH,
+                        SAMPLES_Z_PATH, SAMPLES_Z_PENDING_PATH, SEEN_Z_PATH, SEEN_Z_PENDING_PATH})
+    n += logFileSize(p);
+  return n;
+}
+
+// May ERASE go ahead? Not at the first asking while logs are here that were
+// never uploaded; at the second, within a minute.
+static bool eraseConfirmed(uint32_t now) {
+  static uint32_t askedAt = 0;
+  if (!AUTO_UPLOAD || logsOnBoard() == 0) return true;
+  if (askedAt && !timeReached(now, askedAt + 60000UL)) { askedAt = 0; return true; }
+  askedAt = now ? now : 1;
+  return false;
+}
+
 static void eraseMarkLog() {
   if (!markLogReady) { Console.println(F("[LOG] storage not available")); return; }
   everMarked = false;
@@ -4858,7 +4893,7 @@ static void eraseMarkLog() {
   seenPending.clear();
   for (const char* p : {MARKS_PENDING_PATH, ALERTS_PENDING_OLD_PATH, ALERTS_PENDING_PATH, SAMPLES_PENDING_PATH,
                         MARKS_Z_PENDING_PATH, SAMPLES_Z_PENDING_PATH, SEEN_Z_SENT_PATH, SEEN_Z_PENDING_PATH,
-                        RESETS_PENDING_PATH, HOME_LOG_PENDING_PATH})
+                        RESETS_PENDING_PATH, HOME_LOG_PENDING_PATH, HOME_LOG_OLD_PATH})
     LittleFS.remove(p);   // copies left by a failed upload
   markLogRefreshUsage();
   Console.println(F("[LOG] mark log, alert journal, background samples and the full record erased"));
@@ -4907,7 +4942,7 @@ static void journalAlert(const TrackedDevice& d, uint32_t now, bool ongoing, con
   if (d.cluster)  w.print(" cluster=yes");      // heard together with other police-type gear
   if (ongoing)    w.print(" ongoing=yes");      // still in range (reboot, or its slot was needed)
   if (ended)      w.printf(" ended=%s", ended); // e.g. fleet: silenced as Fire/EMS mid-alert
-  if (d.quietCap) w.print(d.quietFire ? " quiet=fire" : d.quietSite ? " quiet=site" : " quiet=router");   // why it was silent
+  if (d.quietCap) w.print(d.quietFire ? (fireAsks(shopScanners, SHOP_SCANNERS, d.mac) ? " quiet=scanner" : " quiet=fire") : d.quietSite ? " quiet=site" : " quiet=router");   // why it was silent
   if (d.hushed)   w.printf(" hushed=%s", hushWhyText(d.hushWhy));   // its beep was held back, and why
   if (d.soundOff) w.print(" sound=off");        // ALERT_SOUND: this car does not sound alerts like it
   printAdvert(w, d);                            // Bluetooth: the advert it matched on
@@ -5011,7 +5046,12 @@ static void takeMark(uint32_t now, bool sawNothing) {
     }
   } else {
     snprintf(line1, sizeof(line1), "NOT SAVED");
-    snprintf(line2, sizeof(line2), logFull ? "LOG FULL: then ERASE" : "flash storage failed");
+    snprintf(line2, sizeof(line2), !logFull ? "flash storage failed"
+             : AUTO_UPLOAD ? "full: upload at home" : "LOG FULL: then ERASE");
+    // Heard, not only shown: you are looking at the road. A POLICE or MAYBE
+    // sound is left playing, like for a saved mark.
+    if (!(audio.active && audio.priority >= AUDIO_PRIO_LOW && audio.priority < AUDIO_PRIO_BOOT))
+      audioPlay(JINGLE_NOT_SAVED, sizeof(JINGLE_NOT_SAVED) / sizeof(Note), AUDIO_PRIO_BOOT, millis());
   }
   showNotice(line1, line2, millis());
 }
@@ -5400,7 +5440,7 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
   s.rssi    = event.rssi;
   s.channel = event.channel;
   s.reasons = REASON_ECHO;
-  s.quiet = isQuietMac(mac, false) || fireAsks(shopScanners, SHOP_SCANNERS, mac);   // a reviewed fixed router: silent here too
+  s.quiet = isQuietMac(mac, false);   // a reviewed fixed router: silent here too
   if (prefixMatch->category == CAT_HIGH_CONF) {
     // Traffic addressed to a police-specific device: MAYBE. Sent straight to an
     // Axon: POLICE (echoIsPolice, airwatch_sigs.h), unless it is quieted here.
@@ -5411,7 +5451,8 @@ static void reportEcho(const uint8_t mac[6], const MacPrefixTarget* prefixMatch,
     s.reasons |= REASON_PREFIX_LOW;
   }
   if (event.frameType == WIFI_PKT_DATA) s.reasons |= REASON_DATA_FRAME;
-  s.fire  = prefixMatch->category != CAT_HIGH_CONF && fireAsks(fireAskers, FIRE_ASKERS, mac);
+  s.fire  = prefixMatch->category != CAT_HIGH_CONF &&
+            (fireAsks(fireAskers, FIRE_ASKERS, mac) || fireAsks(shopScanners, SHOP_SCANNERS, mac));
   considerLabel(s, prefixMatch->label, LABEL_RANK_ECHO);
   if (knownUnitNotFleet(mac, false, now)) {   // confirmed before: POLICE wherever it is heard, as an echo too
     s.tier  = TIER_HIGH;
@@ -5672,9 +5713,9 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         storeScannerAsks(prefixMatch2->label, ssidText))
       fireAskNote(shopScanners, SHOP_SCANNERS, event.addr2, /*agency=*/false, now);
     s.quiet    = (isQuietSsid && s.ssidSeen) || isQuietMac(event.addr2, false) || atSite ||
-                 dashcamV300(event.addr2, ssidMatch) || (s.ssidSeen && sonyTvWnc(prefixMatch2, ssidText)) ||
-                 fireAsks(shopScanners, SHOP_SCANNERS, event.addr2);   // a shop's or uniform company's scanner
-    s.fire     = fireAsks(fireAskers, FIRE_ASKERS, event.addr2);   // the fire department's laptop: MAYBE stays silent
+                 dashcamV300(event.addr2, ssidMatch) || (s.ssidSeen && sonyTvWnc(prefixMatch2, ssidText));
+    s.fire     = fireAsks(fireAskers, FIRE_ASKERS, event.addr2) ||   // the fire department's laptop: MAYBE stays silent
+                 fireAsks(shopScanners, SHOP_SCANNERS, event.addr2);   // ... and a shop's or uniform company's scanner
     s.ssid     = s.ssidSeen ? ssidText : nullptr;   // its own name, not one it is asking for
     // The name it asked for, or joined (association / reassociation request): the
     // journal's asked= says which name made it alert.
@@ -5713,9 +5754,7 @@ static void evaluateAddressEvidence(const HeaderEvent& event,
         high = true;
         s.reasons |= REASON_SSID_HIGH;
         considerLabel(s, ssidLabel, LABEL_RANK_HIGH_SSID);
-      } else if (s.ssidSeen &&
-                 (strcmp(ssidMatch->pattern, "GOVT") == 0 ||
-                  strcmp(ssidMatch->pattern, "VIRGINIA_HOTSPOT") == 0)) {
+      } else if (s.ssidSeen && isBuildingName(ssidMatch, ssidText)) {
         // A building's own network, just broadcast: one tick, like a drone.
         // A device asking for it (probe request / join) is still MAYBE below.
         s.reasons |= REASON_SSID_LOW;
@@ -6220,23 +6259,21 @@ static bool bleBegin() {
   return bleStartScan();
 }
 
-// Bluetooth that did not start with the board used to stay off until the next
-// power-on. Tried again every 30 s, five times: a start that keeps failing would
-// only hold up the loop. Not while the Bluetooth board listens instead.
+// Bluetooth listening that did not start with the board used to stay off until
+// the next power-on. Only the scan is tried again, never NimBLEDevice::init():
+// that one waits without a limit for a host that may not have started, and the
+// loop watchdog would restart the board for it, drive after drive.
 static void bleRetryStart(uint32_t now) {
-  static uint8_t  tries  = 0;
   static uint32_t lastAt = 0;
-  if (tries >= 5 || uploadPaused || !timeReached(now, lastAt + BLE_RETRY_MS)) return;
+  if (!NimBLEDevice::isInitialized() || uploadPaused || !timeReached(now, lastAt + BLE_RETRY_MS)) return;
 #if ENABLE_LINK
   if (linkBt.covering) return;
 #endif
   lastAt = now;
-  ++tries;
-  // a start that failed half-way leaves the controller in a state init() refuses
-  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) esp_bt_controller_deinit();
-  bleReady = bleBegin();
-  if (bleReady) ++bleRestarts;
-  Console.printf("[BLE] start, try %u: %s\n", static_cast<unsigned>(tries + 1), bleReady ? "listening" : "failed");
+  bleReady = bleStartScan();
+  if (!bleReady) return;
+  ++bleRestarts;
+  Console.println(F("[BLE] listening after all (it did not start with the board)"));
 }
 
 // Restarts the scan if the controller stops it on its own, or if it claims
@@ -7294,7 +7331,9 @@ static void runCommand(const char* cmd, bool fromWeb) {
     if (fromWeb) Console.println(F("[LOG] The alert journal is on the Marks tab"));
     else         printJournal();
   } else if (strcmp(cmd, "ERASE") == 0) {
-    eraseMarkLog();
+    if (eraseConfirmed(millis())) eraseMarkLog();
+    else Console.printf("[LOG] %lu KB of logs have not been uploaded and would be lost. Type ERASE again within a "
+                        "minute to erase them anyway\n", static_cast<unsigned long>((logsOnBoard() + 1023) / 1024));
   } else if (strcasecmp(cmd, "e") == 0) {
     Console.println(F("[LOG] Type ERASE (all caps) to erase the mark log"));
 #endif
@@ -7785,7 +7824,8 @@ function render(){const q=$('#q').value.trim().toLowerCase(),box=$('#marks');box
   if(q){fill();d.open=true}else d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.f){d.dataset.f=1;fill()}});box.append(d)})}
 $('#q').oninput=render;$('#reload').onclick=loadMarks;
 $('#erase').onclick=async()=>{const v=prompt('This deletes every saved mark and note. Download first if you want a copy.\nType ERASE to confirm:');
- if(v!=='ERASE')return;const r=await fetch('/erase',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-AirWatch':'1'},body:'confirm=ERASE'});
+ if(v!=='ERASE')return;const go=()=>fetch('/erase',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-AirWatch':'1'},body:'confirm=ERASE'});
+ let r=await go();if(r.status==409){if(!confirm(await r.text()))return;r=await go()}
  alert(r.status==401?'Needs the web password (WEB_USER / WEB_PASSWORD). In road access the sign-in window may not ask for it: open this page in the phone’s browser.':await r.text());loadMarks()};
 // ---- alert journal ----
 let jLoaded=false,JR=[];
@@ -8154,6 +8194,13 @@ static void webErase() {
   if (!webAuthAdmin()) return;
 #if ENABLE_MARK_LOG
   if (webServer.arg("confirm") == "ERASE") {
+    if (!eraseConfirmed(millis())) {
+      char say[128];
+      snprintf(say, sizeof(say), "%lu KB of logs have not been uploaded and would be lost. Erase them anyway?",
+               static_cast<unsigned long>((logsOnBoard() + 1023) / 1024));
+      webServer.send(409, "text/plain", say);
+      return;
+    }
     eraseMarkLog();
     webServer.send(200, "text/plain", "Mark log erased.");
     return;
@@ -9524,8 +9571,11 @@ static bool uploadOnArrival(uint32_t now) {
   uploadSideFailed = false;
   for (int pass = 0; pass < 2 && ok; ++pass)
     if (!uploadLog(RESET_LOG_PATH, RESETS_PENDING_PATH, "resets")) { uploadSideFailed = true; break; }
-  for (int pass = 0; pass < 2 && ok; ++pass)
-    if (!uploadLog(HOME_LOG_PATH, HOME_LOG_PENDING_PATH, "homelog")) { uploadSideFailed = true; break; }
+  // (oldest first: a copy left from before, the older half, then the live one)
+  for (const char* p : {HOME_LOG_OLD_PATH, HOME_LOG_OLD_PATH, HOME_LOG_PATH, HOME_LOG_PATH}) {
+    if (!ok) break;
+    if (!uploadLog(p, HOME_LOG_PENDING_PATH, "homelog")) { uploadSideFailed = true; break; }
+  }
   uploadMainOk = ok;
   return true;
 }
@@ -9558,7 +9608,8 @@ static void uploadFullRecord() {
     Console.println(F("[UPLOAD] seen: the receiver is too old for the full record - kept on the board; update the receiver"));
   // Not the live home log: new lines, under the new number, can land at any time.
   if (driveAllSent(ok, seenLeft, uploadSideFailed,
-                   LittleFS.exists(RESETS_PENDING_PATH) || LittleFS.exists(HOME_LOG_PENDING_PATH))) {
+                   LittleFS.exists(RESETS_PENDING_PATH) || LittleFS.exists(HOME_LOG_PENDING_PATH) ||
+                   LittleFS.exists(HOME_LOG_OLD_PATH))) {
     driveMapClear();          // nothing under the old drive number is left on the board
     driveLowSet(bootCount);   // ... or from any drive before this one
   }

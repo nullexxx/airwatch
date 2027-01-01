@@ -447,6 +447,22 @@ static inline const SSIDTarget* classifySsid(const char* ssid, bool& ignored, si
   return match;
 }
 
+// A name that only says "a government building" (one tick when it is broadcast):
+// "govt" or "Virginia_Hotspot" with nothing else in it. matchSSID() gives one
+// match, and "GOVT" is longer than "VSP": "VSP-govt" is the State Police's.
+static inline bool isBuildingName(const SSIDTarget* match, const char* name) {
+  if (!match || !name || (strcmp(match->pattern, "GOVT") != 0 && strcmp(match->pattern, "VIRGINIA_HOTSPOT") != 0))
+    return false;
+  char up[AIRWATCH_FLEET_SSID_MAX + 1];
+  strncpy(up, name, sizeof(up) - 1);
+  up[sizeof(up) - 1] = '\0';
+  for (char* p = up; *p; ++p) *p = static_cast<char>(toupper(static_cast<unsigned char>(*p)));
+  if (nameGivesAgency(up)) return false;
+  for (const SSIDTarget& t : ssidTargets)
+    if (strcmp(t.pattern, match->pattern) != 0 && patternMatches(up, t.pattern, t.mode)) return false;
+  return true;
+}
+
 // What a name a device searched for (asked=) means: 0 nothing, 1 a LOW target
 // or a searchTargets name, 2 a HIGH one. asked= keeps the strongest name a
 // device asked for (noteSighting): a later search that matches nothing does

@@ -344,6 +344,7 @@ page. To enable the web page, copy `airwatch_v2/secrets.example.h` to
 | three soft ticks | a known police spot is just ahead (a place you marked on 3 or more days, not a device; silent with `ALERT_SOUND` 1 or 2) |
 | one long beep | mark saved: police are there |
 | two long beeps | mark saved: nothing is there |
+| four short low beeps | the mark was **not** saved (storage full or failed; the screen says which) |
 | three falling / rising beeps | muted / sound back on |
 
 ### Button
@@ -755,7 +756,7 @@ accepts the same commands.
 | Command | Does |
 |---|---|
 | `l` / `j` | print the mark log / the alert journal |
-| `ERASE` | erase the marks and the journal (must be in capitals) |
+| `ERASE` | erase the marks, the journal, the samples and the full record (must be in capitals; asks a second time while any of them has not been uploaded) |
 | `r` | restart and crash history |
 | `s` / `d` | per-signature hit counters / tracked devices |
 | `t` | toggle performance telemetry (includes GPS) |

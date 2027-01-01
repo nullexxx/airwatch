@@ -1916,12 +1916,12 @@ class Store:
                         if used >= e["queues"].get(q, (0, size))[0]:
                             e["queues"][q] = (used, size)
         # Sent by a helper and never received here: lost on the wire. The main board's bad
-        # frames are only the part of it that left something to see. (A few are always still
-        # on their way when the line is written.)
+        # frames are only the part of it that left something to see. (Some are always still
+        # on their way when the line is written, more at a busy moment.)
         for e in per.values():
             for tag in ("bt", "c5"):
                 h = e.get(tag)
-                if h and "got" in h and h["sent"] - h["got"] >= 50:
+                if h and "got" in h and h["sent"] - h["got"] >= 200:
                     h["bad"] = max(h["bad"], h["sent"] - h["got"])
         # a helper that was there on the same car's drives just before, but not on this one
         by_car = {}

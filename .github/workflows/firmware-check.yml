@@ -186,6 +186,28 @@ jobs:
           g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/upload_test tools/upload_test.cpp
           /tmp/upload_test
 
+      - name: GPS reader (the board's own, copied out of the sketch, against tools/gps_test.cpp)
+        if: matrix.config == 'no-secrets' && !cancelled()
+        run: |
+          mkdir -p /tmp/gps
+          python3 tools/extract.py airwatch_v2/airwatch_v2.ino "constexpr uint32_t GPS_FIX_FRESH_MS" \
+            "constexpr float    GPS_MAX_HDOP" "struct GpsState {" "GpsState gps{};" "static inline bool gpsHdopOk(" \
+            "static inline bool gpsFixFresh(" "static void isoTime(" "static int nmeaHex(" "static double nmeaCoord(" \
+            "static int64_t daysFromCivil(" "static void gpsSetClock(" "static void gpsHandleSentence(" \
+            "static void gpsPoll()" > /tmp/gps/gps_code.inc
+          g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -I/tmp/gps -o /tmp/gps_test tools/gps_test.cpp
+          /tmp/gps_test
+
+      - name: A bad update on a helper board finds its way back (its own crash guard against tools/helper_guard_test.cpp)
+        if: matrix.config == 'no-secrets' && !cancelled()
+        run: |
+          cmp airwatch_bt/airwatch_helper.h airwatch_c5/airwatch_helper.h
+          mkdir -p /tmp/hguard
+          python3 tools/extract.py airwatch_bt/airwatch_helper.h "static void helperGuardBoot(" > /tmp/hguard/guard_boot.inc
+          python3 tools/extract.py airwatch_bt/airwatch_helper.h "static void helperGuardTick(" > /tmp/hguard/guard_tick.inc
+          g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -I/tmp/hguard -o /tmp/helper_guard_test tools/helper_guard_test.cpp
+          /tmp/helper_guard_test
+
       - name: Firmware files, update signatures, example passwords (airwatch_guard.h against tools/guard_test.cpp)
         if: matrix.config == 'no-secrets' && !cancelled()
         run: |

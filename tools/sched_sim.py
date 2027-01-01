@@ -4,9 +4,8 @@
 Reads the plans straight from the firmware - the main board's SCAN_CHANNELS,
 dwell (channelHopMs, and DWELL_BT_BOARD_MS while the Bluetooth board covers
 Bluetooth: the "2.4GHz BT board" cases) and Bluetooth scan window / interval, and the 5 GHz
-board's BASE_CH / DFS_CH / DWELL_MS / DFS_EVERY (DFS_EVERY_FAST while driving
-fast: the "5GHz fast" cases) - and simulates a device in
-range for 2, 5 or 10 seconds: an access point beaconing every 102.4 ms on
+board's BASE_CH / HALF_CH / DFS_CH / DWELL_MS (airwatch_plan.h) - and simulates a
+device in range for 2, 5 or 10 seconds (5 GHz: 1 too): an access point beaconing every 102.4 ms on
 each channel, and Bluetooth advertisers every 100 / 250 / 1000 ms. It prints
 the chance of hearing it at least once, and compares with
 tools/sched_baseline.json: a drop of more than TOLERANCE in any case fails,
@@ -37,6 +36,7 @@ inside the window, and a manual dwell or channel lock.
 
     python3 tools/sched_sim.py            # compare with the baseline
     python3 tools/sched_sim.py --update   # write the baseline
+    python3 tools/sched_sim.py --cycle    # the 5 GHz board's stops, to compare with plan_test --cycle
 """
 import json
 import os
@@ -80,7 +80,7 @@ def _list(src, name):
 
 def plans():
     main = _src("airwatch_v2/airwatch_v2.ino")
-    c5 = _src("airwatch_c5/airwatch_c5.ino")
+    c5 = _src("airwatch_c5/airwatch_plan.h")
     m = re.search(r"uint32_t\s+channelHopMs\s*=\s*(\d+)", main)
     if not m:
         raise SystemExit("sched_sim: channelHopMs not found in the firmware")
@@ -93,20 +93,18 @@ def plans():
     if bt:
         p24["bt_board"] = {"stops": [(ch, bt) for ch in _list(main, "SCAN_CHANNELS")]}
     base, dfs = _list(c5, "BASE_CH"), _list(c5, "DFS_CH")
-    dwell, every = _const(c5, "DWELL_MS"), _const(c5, "DFS_EVERY", 1)
-
-    def cycle(every):
-        # one full cycle: every DFS channel once, one after each `every` rounds of the base channels
-        stops = []
-        for i in range(len(dfs) * every):
-            stops += [(ch, dwell) for ch in base]
-            if (i + 1) % every == 0:
-                stops.append((dfs[(i + 1) // every - 1], dwell))
-        return stops
-    p5 = {"stops": cycle(every), "dwell": dwell}
-    fast = _const(c5, "DFS_EVERY_FAST", 0)
-    if fast:
-        p5["fast"] = {"stops": cycle(fast)}
+    dwell, half = _const(c5, "DWELL_MS"), _const(c5, "HALF_CH")
+    # ChannelPlan::next(): half of the base channels, a radar channel, the other half, then
+    # HALF_CH or a second radar channel in turn
+    n, radar, stops = len(base) // 2, 0, []
+    while radar < len(dfs):
+        for last in (half, None):
+            stops += base[:n] + [dfs[radar]] + base[n:]
+            radar += 1
+            if last is None:
+                last, radar = dfs[radar], radar + 1
+            stops.append(last)
+    p5 = {"stops": [(ch, dwell) for ch in stops], "dwell": dwell}
     return p24, p5
 
 
@@ -190,17 +188,13 @@ def run():
     for adv in (100, 250, 1000):
         for w in WINDOWS_S:
             out[f"BLE every {adv}ms {w}s"] = ble_odds(p24, adv, w, rng)
-    for ch in (36, 149, 165, 100):
-        for w in WINDOWS_S:
+    for ch in (36, 149, 165, 100, 108):          # 100: a radar channel visited twice a cycle, 108: once
+        for w in (1,) + WINDOWS_S:
             out[f"5GHz ch{ch} {w}s"] = wifi_odds(p5, ch, w, rng, band5=True)
     if "bt_board" in p24:                        # last: the cases above keep their random draws
         for ch in range(1, 12):
             for w in WINDOWS_S:
                 out[f"2.4GHz BT board ch{ch} {w}s"] = wifi_odds(p24["bt_board"], ch, w, rng)
-    if "fast" in p5:                             # driving fast: short passes, so 1 s too
-        for ch in (36, 149, 165, 100):
-            for w in (1,) + WINDOWS_S:
-                out[f"5GHz fast ch{ch} {w}s"] = wifi_odds(p5["fast"], ch, w, rng, band5=True)
     # a lead is being tracked on channel 1 (149): a second device on another channel
     t24 = dict(p24, stops=tracked(p24["stops"], 1, p24["track_dwell"]))
     for ch in (6, 11, 3, 9, 4):
@@ -219,6 +213,9 @@ def run():
 
 
 def main():
+    if "--cycle" in sys.argv:
+        print("\n".join(str(ch) for ch, _ in plans()[1]["stops"]))
+        return 0
     now = run()
     if "--update" in sys.argv:
         with open(BASELINE, "w", encoding="utf-8") as f:

@@ -9,11 +9,11 @@
  * It never transmits: listen-only mode on 5 GHz, it never joins a network.
  * Fit a DUAL-BAND antenna (2.4/5 GHz).
  *
- * Channels: the ones vehicle routers use (36-48, 149-165), 120 ms each (a
- * round ~1.1 s), plus one of the radar-shared (DFS) channels after each
- * round; and a target's channel between the others while the main board asks
- * (LinkConfig.focus5g). Driving fast (LINK_CFG_FAST) the radar channels can
- * get less time (DFS_EVERY_FAST; 1 = no change, the setting in use).
+ * Channels (airwatch_plan.h): the ones vehicle routers use (36-48, 149-161),
+ * 110 ms each, every round of ~1.1 s; 165 every other round; the radar-shared
+ * (DFS) channels in the rest, one or two a round, the busy ones twice as often;
+ * and a target's channel between the others while the main board asks
+ * (LinkConfig.focus5g).
  *
  * First install by USB (once; after that the main board updates it at home):
  *   arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32C5 --upload -p PORT airwatch_c5
@@ -36,21 +36,8 @@
 #include "airwatch_rx.h"
 
 // ---------------- channel plan ----------------
-static const uint8_t BASE_CH[] = {36, 40, 44, 48, 149, 153, 157, 161, 165};
-static const uint8_t DFS_CH[]  = {52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144};
-constexpr size_t NUM_BASE = sizeof(BASE_CH), NUM_DFS = sizeof(DFS_CH);
-constexpr uint32_t DWELL_MS = 120;     // > one beacon interval (102.4 ms) + the channel change; no Bluetooth sharing the radio here
-// Radar (DFS) channels: one per DFS_EVERY rounds (1 = after every round). Each
-// is revisited only every 16 rounds; a larger DFS_EVERY gives the base
-// channels more of the time (moving routers rarely use radar channels).
-constexpr uint32_t DFS_EVERY = 1;     // every round, as before (tools/sched_sim.py: no case worse, ch100 0.33 -> 0.39 at 10 s)
-// ... and while the main board says the car is driving fast (LINK_CFG_FAST).
-// 1 = the same as DFS_EVERY: the owner keeps the radar channels at full rate at
-// any speed. 5 would give the base channels more of a pass at speed
-// (sched_sim.py, "5GHz fast": ch36 0.86 -> 0.89 at 2 s, 0.62 -> 0.67 at 1 s)
-// at the radar channels' cost (ch100 0.39 -> 0.08 at 10 s).
-constexpr uint32_t DFS_EVERY_FAST = 1;
-static bool driveFast = false;         // the main board's last CONFIG (loop() only)
+#include "airwatch_plan.h"             // the channels, their order and DWELL_MS
+static ChannelPlan plan;
 static bool dfsOn = true;
 // Focus (LinkConfig.focus5g): a channel the main board wants revisited between
 // the other stops, for a target it is waiting on or alerting on.
@@ -245,32 +232,19 @@ static void helperConfig(const LinkConfig& c) {
   if (ch != focusCh) refusedFocus = 0;
   focusCh = ch;
   focusAt = millis();
-  driveFast = (c.flags & LINK_CFG_FAST) != 0;
-}
-
-// Rounds per radar channel now. The main board repeats its setting every 5 s;
-// not heard for a while = the normal plan.
-static uint32_t dfsEvery(uint32_t now) {
-  const bool fast = driveFast && hConfigAt && static_cast<int32_t>(now - hConfigAt) < 12000;
-  return fast ? DFS_EVERY_FAST : DFS_EVERY;
 }
 
 static void hop(uint32_t now) {
   static uint32_t lastHop = 0;
-  static size_t baseIdx = 0, dfsIdx = 0, rounds = 0;
   static bool onFocus = false;         // this stop was a focus visit
   if (lockedCh || hUpdating || now - lastHop < DWELL_MS) return;
   lastHop = now;
   // signed: focusAt can be a moment after `now` (set by a CONFIG handled since)
   const uint8_t focus = (focusCh && static_cast<int32_t>(now - focusAt) < static_cast<int32_t>(LINK_FOCUS_TTL_MS) &&
                          focusCh != refusedFocus) ? focusCh : 0;
-  const uint32_t every = dfsEvery(now);
   // After a cycle stop, the focus channel first, unless the radio is on it
   // already or the cycle goes there next.
-  // (At the end of a round the next stop is base 36 or a radar channel: both counted.)
-  const uint8_t nextCycle = baseIdx < NUM_BASE ? BASE_CH[baseIdx]
-                          : (dfsOn && ((rounds + 1) % every) == 0) ? DFS_CH[dfsIdx] : BASE_CH[0];
-  if (focus && !onFocus && focus != curCh && focus != nextCycle) {
+  if (focus && !onFocus && focus != curCh && focus != plan.peek(dfsOn)) {
     onFocus = true;
     if (setChannel(focus)) { ++focusStops; return; }
     refusedFocus = focus;              // carry on with the cycle at once
@@ -279,15 +253,7 @@ static void hop(uint32_t now) {
     if (fi >= 0) hChFailMask |= 1UL << fi;
   }
   onFocus = false;
-  uint8_t ch;
-  if (baseIdx < NUM_BASE) {
-    ch = BASE_CH[baseIdx++];
-  } else if (dfsOn && (++rounds % every) == 0) {   // the end of a round: now and then a radar channel
-    ch = DFS_CH[dfsIdx]; dfsIdx = (dfsIdx + 1) % NUM_DFS; baseIdx = 0;
-  } else {
-    baseIdx = 0;
-    ch = BASE_CH[baseIdx++];
-  }
+  const uint8_t ch = plan.next(dfsOn);
   if (!setChannel(ch)) {               // stayed on the last one: that channel was not covered this time
     ++hChFail;
     const int i = link5gIndex(ch);
@@ -325,11 +291,10 @@ static void summary(uint32_t now) {
                 hConfigAt && static_cast<int32_t>(now - hConfigAt) < 12000 ? "connected" : "not heard",
                 AIRWATCH_BUILD, static_cast<unsigned>(ESP.getFreeHeap() / 1024));
   Serial.printf("[5G] driver check: without contents %lu (left out %lu), shorter than announced %lu, "
-                "other channel than tuned %lu, other type than the frame %lu | radar channel every %lu round(s)%s\n",
+                "other channel than tuned %lu, other type than the frame %lu | radar channels %s\n",
                 static_cast<unsigned long>(frameCheck.empty), static_cast<unsigned long>(frameCheck.leftOut),
                 static_cast<unsigned long>(frameCheck.shorter), static_cast<unsigned long>(frameCheck.otherChannel),
-                static_cast<unsigned long>(frameCheck.otherType), static_cast<unsigned long>(dfsEvery(now)),
-                dfsOn ? "" : " (off)");
+                static_cast<unsigned long>(frameCheck.otherType), dfsOn ? "on" : "off");
   if (ctrlOn)
     Serial.printf("[5G] control frames (bench): RTS %lu, Block Ack %lu, Block Ack request %lu, other %lu\n",
                   static_cast<unsigned long>(ctrlRts), static_cast<unsigned long>(ctrlBa),

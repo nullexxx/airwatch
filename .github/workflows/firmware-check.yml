@@ -235,7 +235,11 @@ jobs:
 
       - name: Channel plans against the detection baseline (tools/sched_sim.py)
         if: matrix.config == 'no-secrets' && !cancelled()
-        run: python3 tools/sched_sim.py
+        run: |
+          g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/plan_test tools/plan_test.cpp
+          /tmp/plan_test
+          diff <(/tmp/plan_test --cycle) <(python3 tools/sched_sim.py --cycle)
+          python3 tools/sched_sim.py
 
       - name: Server tests (firmware labels and the shared link files must match the server)
         if: matrix.config == 'no-secrets' && !cancelled()

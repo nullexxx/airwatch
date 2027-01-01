@@ -878,7 +878,7 @@ Three boards, one job each, managed as one device:
 |---|---|---|---|
 | Main (XIAO ESP32-S3, PSRAM) | `airwatch_v2/` | 2.4 GHz Wi-Fi, full time | GPS, screen, button, alerts, logs, home sync, updates for all three |
 | Bluetooth (XIAO ESP32-S3, C3 or C6) | `airwatch_bt/` | Bluetooth LE, full time, passive (or active, if you switch it on) | sends every advert to the main board |
-| 5 GHz (XIAO ESP32-C5) | `airwatch_c5/` | 5 GHz Wi-Fi (36-48, 149-165 at 120 ms a stop, one radar channel after each round at any speed; revisits a target's channel when the main board asks) | sends what it hears to the main board |
+| 5 GHz (XIAO ESP32-C5) | `airwatch_c5/` | 5 GHz Wi-Fi (36-48, 149-161 at 110 ms a stop in every round of 1.1 s, 165 every other round, the radar channels in the rest, the busy ones twice as often; revisits a target's channel when the main board asks) | sends what it hears to the main board |
 
 - **The helpers only listen and forward.** The main board runs what they send
   through the same matching as its own radio: the signatures, the Fire/EMS
@@ -921,14 +921,13 @@ Three boards, one job each, managed as one device:
 - **Repeats are left out at the source.** The same device saying the same
   thing within 250 ms (Bluetooth) or within 0.2-1 s (5 GHz, by frame type) is
   sent once.
-- **Radar channels at speed.** The main board tells the 5 GHz board when the
-  car is driving fast (from 45 mph, until below 38, by GPS), and
-  `DFS_EVERY_FAST` in `airwatch_c5/airwatch_c5.ino` can then give the radar
-  channels less time. It is 1 (a radar channel after every round, as when
-  slow): the radar channels stay watched at any speed. 5 would trade them for
-  the others in the model (`tools/sched_sim.py`): a router on channel 36 in
-  range for 2 s heard 89 % of the time instead of 86 %, one on a radar channel
-  in range for 10 s 8 % instead of 39 %.
+- **The channel plan** is in `airwatch_c5/airwatch_plan.h`, the same at any
+  speed, and was chosen on the owner's own record: of ~10,900 routers on 14
+  drives 24 were on channel 165 (now every other round), and one in ten on a
+  radar channel, though those got a sixteenth of the time each. In the model
+  (`tools/sched_sim.py`) a router in range for 2 s is heard about 88 % of the
+  time on 36-161 and 65 % on 165; one on a busy radar channel in range for 10 s
+  about 70 %, on a quiet one 40 % (before this plan: 86, 86, 38 and 38 %).
 - **The link:** 2 Mbaud serial, every frame checked (CRC), damaged ones
   skipped. Without the helpers the main board works as before.
 - **On the main board:** `link` on the USB console lists both helpers (build,

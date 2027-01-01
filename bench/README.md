@@ -74,8 +74,10 @@ Commands: `s` summary, `l36` stay on channel 36 (`l0` cycle again), `d` radar
 channels on/off, `w200` 200 ms per channel, `v` new lines on/off, `r` clear.
 
 What it shares with the road firmware, and what it does not:
-- the same channels in the same order, 120 ms each, one radar channel per
-  cycle, country US, and frames with a bad checksum left out;
+- its plan is the older one (120 ms each, 165 in every cycle, one radar channel
+  per cycle in turn): how often it hears a channel, above all 165 and the radar
+  ones, says nothing about `airwatch_c5/airwatch_plan.h`;
+- the same channels, country US, and frames with a bad checksum left out;
 - it does not have the road firmware's check for frames the driver announces
   without their contents (`airwatch_c5/airwatch_rx.h`), so a network that has
   gone can show a new signal strength here; use `airwatch_c5/` itself to

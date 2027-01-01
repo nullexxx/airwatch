@@ -2005,6 +2005,63 @@ def _pl_snap(n, saw, lat, lines, up=300):
     return (kind.lower() + "s", head + f"uptime={up}s heard=2 time=2026-12-{n:02d}T15:00:00Z lat={lat:.5f} lon=-77.50000 "
             f"mph=60 alerting=NONE\n" + "".join(
                 f'WIFI {mac} frames=B ch=6 rssi=-70 secs=3 ago=300ms first=3000ms ssid="{ssid}"\n' for mac, ssid in lines))
+# The shortcuts that keep a big record quick give the plain answers
+def _shortcuts():
+    import random, store as _s
+    rng = random.Random(3)
+    for _ in range(300):
+        macs = {f"{rng.choice((0x00, 0x02, 0x06, 0x10)):02X}:30:{rng.choice((0x44, 0x45)):02X}:00:0{rng.randrange(2)}:{rng.randrange(256):02X}"
+                for _ in range(rng.randrange(40))}
+        asked = f"{rng.choice((0x00, 0x02)):02X}:30:44:00:0{rng.randrange(2)}:{rng.randrange(256):02X}"
+        assert _s._or_radio(asked, _s._ByRadio(macs)) == _s._or_radio(asked, macs) == any(
+            m == asked or _s.mac_siblings(asked, m) for m in macs), (asked, macs)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "sig.db")
+        st = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
+        st.vendors.mac.update({"003044": "CradlePoint, Inc", "0030441": "Seven", "003044222": "Nine"})
+        # every two rows _detail_sig() takes for the same have the same details
+        some = lambda *xs: rng.choice(xs)
+        seen, same = {}, 0
+        for _ in range(20000):
+            r = {"kind": some("WIFI", "WIFI", "BLE"), "ssid": some(None, "IBR900-12a", "Home"), "name": some(None, "Axon 12", "x"),
+                 "mac": some("00:30:44:", "02:30:44:", "06:30:44:") + some("11:22:33", "22:2A:33", "22:2A:34", "99:00:01"),
+                 "cid": some(None, "0006", "09E5"), "adv": some(None, "05FFE5090102", "020106", "0303AAFE"), "wps": some(None, "a/b"),
+                 "vie": some(None, "00256D"), "fp": some(None, "AB12CD34"), "frames": some(None, "B", "P", "M", "BRD"),
+                 "probes": some(None, "one|two"), "joined": some(None, "net"), "net": some(None, "20/psk"),
+                 "ch": some(None, 0, 6, 11, 36), "apch": some(None, 6, 149), "hidden": some(None, 0, 1)}
+            k, v = st._detail_sig(r), sorted(st._feature_keys(r, True))
+            same += k in seen
+            assert seen.setdefault(k, v) == v, (r, v, seen[k])
+        assert same > 1000, same
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        os.environ["AIRWATCH_DB"] = os.path.join(d, "kept.db")
+        def stay(n, s):
+            return ("seen", f"#SEEN drive={n} n=1 uptime=1900s lines=1 total=1 lost=0 time=2026-12-{n:02d}T15:20:00Z lat=37.50000 "
+                            f"lon=-77.50000 mph=0\nWIFI 00:30:44:00:00:0{n} frames=B ch=6 rssi=-70 secs=3 start={s}s dur=5s "
+                            f"best_at={s}s ssid=\"Net{n}\" at=37.50000,-77.50000\n")
+        st = _ws_store(d, [_pl_snap(1, "POLICE", 37.5, [("20:00:00:00:00:01", "RadarCar")])] + [stay(n, 1000) for n in (2, 3, 4)])
+        first, kept = st.finder(), st._passes_kept
+        st.backtest("Network name", "RadarCar")
+        assert kept and st._passes_kept is kept                      # the same passes, not worked out again
+        assert first["baseline_record_drives"] == 3 and first["baseline_windows"] == 3, first
+        was, _s.BASELINE_DRIVES = _s.BASELINE_DRIVES, 2
+        try:
+            with open(os.path.join(d, "2026-12-01", "000009_drive5_seen.log"), "w") as f:
+                f.write(stay(5, 1000)[1])
+            st.ingest_all()
+            less = st.finder()
+            assert st._passes_kept is not kept                       # a new upload: asked again
+            assert less["baseline_record_drives"] == 2 and less["baseline_windows"] == 2, less      # the newest two
+        finally:
+            _s.BASELINE_DRIVES = was
+        for kind, value, mode, stays in (("Address", "00:30:44", "exact", 4), ("Address", "0030440", "exact", 4),
+                                         ("Network name", "net", "prefix", 4), ("Network name", "Net3", "exact", 1),
+                                         ("Bluetooth name", "Net3", "exact", 0)):
+            got = st.backtest(kind, value, mode)
+            assert got["record"]["stays"] == stays, (kind, value, got["record"])
+_shortcuts()
+print("big record: shortcuts give the plain answers, passes are kept until the next upload, the newest drives are the baseline")
+
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     os.environ["AIRWATCH_DB"] = os.path.join(d, "place.db")
     _H, _far = ("10:00:00:00:00:01", "HouseNet"), 37.9

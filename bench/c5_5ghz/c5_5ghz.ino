@@ -34,7 +34,7 @@
 static const uint8_t BASE_CH[] = {36, 40, 44, 48, 149, 153, 157, 161, 165};
 static const uint8_t DFS_CH[]  = {52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144};
 constexpr size_t NUM_BASE = sizeof(BASE_CH), NUM_DFS = sizeof(DFS_CH);
-static uint32_t dwellMs = 120;          // the road firmware's DWELL_MS (it was 150 here: a slower cycle than on the road)
+static uint32_t dwellMs = 120;          // with the lists above the road firmware's plan until Dec 31, 2026 (now airwatch_c5/airwatch_plan.h)
 static bool dfsOn = true;
 static uint8_t lockedCh = 0;            // 0 = cycle
 static volatile uint8_t curCh = 36;

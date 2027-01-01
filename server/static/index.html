@@ -550,7 +550,7 @@ async finder(){
   const types=[...new Set(f.candidates.map(c=>c.type))].sort();
   $("#finder").innerHTML=`${help(`Every detail the board logged about each device (network names, names it searched for, vendor, codes in its
    beacons, WPS model, Bluetooth company / services / name), counted where you saw police
-   (${f.police_snapshots} sightings) versus everywhere else (${f.baseline_snapshots} other marks and background samples${f.baseline_windows?`, ${f.baseline_windows} of them 30-second stretches of the full record on ${f.baseline_record_drives} drive${f.baseline_record_drives===1?"":"s"}`:""}). Several presses within
+   (${f.police_snapshots} sightings) versus everywhere else (${f.baseline_snapshots} other marks and background samples${f.baseline_windows?`, ${f.baseline_windows} of them 30-second stretches of the full record on the newest ${f.baseline_record_drives} drive${f.baseline_record_drives===1?"":"s"}`:""}). Several presses within
    2 minutes on one drive count as one sighting. <b>Score</b> = how much more common at police sightings than elsewhere (lift), times how many
    places: something every house or phone has scores about 0. Heard at your "nothing there" presses too: lower, one of those weighs as much as a sighting. Phone-type Bluetooth (Apple, Microsoft, Samsung) is compared with other marks only,
    since background samples leave it out. Fewer than 3 drives ranks lower.

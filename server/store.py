@@ -285,6 +285,9 @@ QUIET_PLACEHOLDER = "Cradlepoint E-series"
 SINCE_START_S = 120
 SINCE_START_MIN_S = 300
 SEEN_WINDOW_S = 30        # the finder's baseline unit from the full record: as long as a press covers
+# The finder's "everywhere else" is read from the full record of this many drives, the
+# newest: that is months of road, and every drive more made it slower for the same answer
+BASELINE_DRIVES = 150
 MEMO_MAX = 20000          # rows whose details the finder and backtester remember at a time
 SEEN_PRESS_GAP_S = 300    # windows this close to a police / not-sure press are not "elsewhere"
 # A stretch of the full record is a pass only with this many different devices in it:
@@ -422,7 +425,20 @@ def _or_radio(mac, macs):
     if mac in macs:
         return True
     mid = mac[3:8].upper()
+    if isinstance(macs, _ByRadio):
+        return any(mac_siblings(mac, m) for m in macs.mids.get(mid, ()))
     return any(m[3:8].upper() == mid and mac_siblings(mac, m) for m in macs)
+
+
+class _ByRadio(frozenset):
+    """Addresses to ask _or_radio() about many times: sorted once by the two bytes
+    the radios of one router share, instead of read through for every router."""
+    def __new__(cls, macs):
+        self = super().__new__(cls, macs)
+        self.mids = {}
+        for m in self:
+            self.mids.setdefault(m[3:8].upper(), []).append(m)
+        return self
 
 
 def mac_siblings(a, b):
@@ -1096,6 +1112,7 @@ class Store:
         self.data = data_dir
         self._gen = 0                     # +1 whenever the database changes (ingest)
         self._cache = {}
+        self._passes_kept = None          # _record_passes()
         self._inflight = {}               # key -> (stamp, Event): being computed right now (cached)
         self._cache_lock = threading.Lock()
         self._busy = 0                    # uploads accepted but not indexed yet (busy_enter/exit)
@@ -2655,7 +2672,7 @@ class Store:
         it drops off by itself as soon as any of this stops being true."""
         keep = {k.upper() for k in keep}
         fx = self.fixed()
-        movers = self._movers()
+        movers = _ByRadio(self._movers())
         with self.db() as c:
             labels, whys, ssids, days, part = self._said(c)
             # What was alerting when "police" was pressed: never quieted, nor its other radios
@@ -2679,6 +2696,8 @@ class Store:
                                             "WHERE kind IN ('ALERT','EARLIER') AND tier = 'HIGH'")}
         passes = self._pass_grid(radius_m)
 
+        alerted_at_police, high = _ByRadio(alerted_at_police), _ByRadio(high)
+
         def led_police(mac):
             return _or_radio(mac, alerted_at_police)
 
@@ -2701,7 +2720,7 @@ class Store:
         in_fx = {f["mac"] for f in fx}
         # ... and a radio heard at a police press that fixed() does not list at all
         # cannot have its passes counted: too few, like the ones above
-        weak |= heard_at_police - in_fx
+        weak = _ByRadio(weak | (heard_at_police - in_fx))
         def cut_ok(mac, names):
             """Nothing a cut line of it began to say rules it out: the start of a label
             that is none of names, or of a why= with more in it than a modem's WPS."""
@@ -2722,13 +2741,14 @@ class Store:
             ls = labels.get(mac, set())
             return (bool(ls) and all(l.startswith(GENERIC_ROUTER_LABELS) for l in ls)
                     and cut_ok(mac, GENERIC_ROUTER_LABELS)) or cable_modem(mac)
+        known = _ByRadio(labels)
         out = []
         for f in fx:
             mac = f["mac"]
             if (not f["stationary"] or f["tier"] != "LOW" or not generic(mac) or led_police(mac)
                     or not near_police_ok(f) or _or_radio(mac, keep) or _or_radio(mac, movers)):
                 continue
-            sibs = [m for m in labels if m != mac and mac_siblings(m, mac)]
+            sibs = [m for m in known.mids.get(mac[3:8].upper(), ()) if m != mac and mac_siblings(m, mac)]
             if any(not generic(m) for m in sibs) or _or_radio(mac, high):       # (not HIGH itself: LOW, above)
                 continue
             if len(days.get(mac, ())) < min_days:
@@ -3722,6 +3742,19 @@ class Store:
             keys.append(("Vendor", v))
         return keys
 
+    @staticmethod
+    def _detail_sig(r):
+        """Everything _feature_keys() looks at, to remember its answer by: two devices
+        that differ only in the rest have the same details. Of the address that is the
+        part a maker is registered by (nine digits at most), and nothing of a random
+        Bluetooth one; of the channel, its band."""
+        mac = r["mac"] or ""
+        if r["kind"] != "WIFI":
+            return ("B", "" if is_random(mac) else mac[:13], r["name"], r["cid"], r["adv"])
+        ch = (r["apch"] or r["ch"]) if r["net"] else 0
+        return ("W", mac[:13] if r["net"] or not is_random(mac) else "", r["ssid"], r["frames"], r["probes"], r["joined"],
+                r["wps"], r["vie"], r["fp"], r["net"], (2 if ch > 14 else 1) if ch else 0, bool(r["hidden"]))
+
     def _seen_baseline(self, c, drives, snaps, police, unsure, nothing, wanted, own=frozenset()):
         """The finder's "everywhere else" from the full record: each 30 s window of
         a drive the board was listening in (any stay overlaps it), leaving out the
@@ -3751,16 +3784,17 @@ class Store:
             if a["drive"] in drives:
                 bad[a["drive"]] = bad.get(a["drive"], 0) | bits(a["up"] - 15, a["up"] + (a["dur"] or 0) + 15)
         windows, feats, memo = {}, {}, {}
-        for r in c.execute("SELECT drive, kind, mac, start, dur, ssid, name, cid, svc, adv, wps, vie, fp, frames, "
-                           "probes, joined, phone, addr, net, ch, apch, hidden FROM seen WHERE start >= ?", (SINCE_START_S,)):
+        rows = (r for part in _parts(sorted(drives)) for r in c.execute(
+            "SELECT drive, kind, mac, start, dur, ssid, name, cid, svc, adv, wps, vie, fp, frames, probes, joined, phone, "
+            f"addr, net, ch, apch, hidden FROM seen WHERE drive IN ({_qs(part)}) AND start >= ?", (*part, SINCE_START_S)))
+        for r in rows:
             ws = bits(r["start"], r["start"] + (r["dur"] or 0)) & ~bad.get(r["drive"], 0)
             if not ws:
                 continue
             windows[r["drive"]] = windows.get(r["drive"], 0) | ws
             if (r["drive"], r["mac"]) in own:
                 continue
-            sig = (r["kind"], r["mac"], r["ssid"], r["name"], r["cid"], r["adv"], r["wps"], r["vie"], r["fp"],
-                   r["frames"], r["probes"], r["joined"], r["net"], r["ch"], r["apch"], r["hidden"])
+            sig = self._detail_sig(r)
             keys = memo.get(sig)
             if keys is None:                 # probes / joined stay "|"-joined, as in lines
                 if len(memo) >= MEMO_MAX:       # mostly addresses never heard again: don't keep them all
@@ -3836,6 +3870,19 @@ class Store:
         return out
 
     def _record_passes(self, c, snaps, police):
+        """_find_record_passes(), kept until the database or a mark's answer changes:
+        the finder and every backtest ask for the same ones. Not to be changed by
+        the caller."""
+        gen = self._gen
+        key = (gen, frozenset(police), tuple((i, m["saw_effective"]) for i, m in snaps.items()))
+        kept = self._passes_kept
+        if kept is None or kept[0] != key:
+            kept = (key, self._find_record_passes(c, snaps, police))
+            if self._gen == gen:
+                self._passes_kept = kept
+        return kept[1]
+
+    def _find_record_passes(self, c, snaps, police):
         """The passes without police from the full record, for the drives that have one
         (their 3-minute samples miss most passes). A pass: one drive's stays heard best
         within PLACE_NEAR_M of a police press, less than ENCOUNTER_GAP_S apart. It
@@ -3859,8 +3906,12 @@ class Store:
         grid = _Grid(PLACE_NEAR_M, max(abs(la) for _, la, _ in at))
         for i, la, lo in at:
             grid.add(la, lo, i)
+        known = {}                 # many stays share a position (one GPS fix a second): measured once
         def presses_near(la, lo):
-            return [i for pla, plo, i in grid.near(la, lo) if dist_m(la, lo, pla, plo) <= PLACE_NEAR_M]
+            got = known.get((la, lo))
+            if got is None:
+                got = known[la, lo] = [i for pla, plo, i in grid.near(la, lo) if dist_m(la, lo, pla, plo) <= PLACE_NEAR_M]
+            return got
         # Only the rows around the presses are read, and of those only what makes a pass:
         # one box per place (its position rounded, the box wider by that and seen_track's
         # rounding). Very many boxes would make a slow query: then one around them all.
@@ -4024,6 +4075,7 @@ class Store:
         without police, and the detail must be more common at police than both
         everywhere else and on the drives past those same places. Moving or parked
         makes no difference: a cruiser running radar counts like one driving."""
+        when = self.drive_when()
         with self.db() as c:
             snaps = {m["id"]: m for m in self._marks(c, samples=True)}
             police = {i for i, m in snaps.items() if m["saw_effective"] == "POLICE"}
@@ -4110,8 +4162,7 @@ class Store:
                         e["ex"].append({"mac": l["mac"], "rssi": l["rssi"], "drive": m["drive"], "mark": m["mark"]})
             memo = {}
             def wanted_keys(r):                  # only the details that can be candidates
-                sig = (r["kind"], r["mac"], r["ssid"], r["name"], r["cid"], r["adv"], r["wps"], r["vie"], r["fp"],
-                       r["frames"], r["probes"], r["joined"], r["net"], r["ch"], r["apch"], r["hidden"])
+                sig = self._detail_sig(r)
                 if sig not in memo:
                     if len(memo) >= MEMO_MAX:
                         memo.clear()
@@ -4119,7 +4170,8 @@ class Store:
                 return memo[sig]
             pass_hits, pass_void = self._heard_on_passes(c, passes, own_devs, wanted_keys)
             resident = self._part_of_place(c, snaps, police, near, at)
-            seen_w, seen_feats = self._seen_baseline(c, seen_drives, snaps, police, unsure, nothing, feats, own_devs)
+            newest = set(sorted(seen_drives, key=lambda d: (when(d)[1], d))[-BASELINE_DRIVES:])
+            seen_w, seen_feats = self._seen_baseline(c, newest, snaps, police, unsure, nothing, feats, own_devs)
             # Boards log net= from some version on: router settings are compared among those drives only
             net_drives = {r[0] for r in c.execute("SELECT DISTINCT m.drive FROM lines l JOIN marks m ON m.id = l.mark_id "
                                                   "WHERE l.net IS NOT NULL UNION SELECT DISTINCT drive FROM seen WHERE net IS NOT NULL")}
@@ -4197,7 +4249,7 @@ class Store:
                         "suggest": self._suggest(typ, val, e["macs"])})
         out.sort(key=lambda x: -x["score"])
         return {"candidates": out[:1000], "police_snapshots": n_pol, "baseline_snapshots": n_base + n_seen_w,
-                "baseline_windows": n_seen_w, "baseline_record_drives": len(seen_drives)}
+                "baseline_windows": n_seen_w, "baseline_record_drives": len(newest)}
 
     @staticmethod
     def _evidence_quality(l):
@@ -4241,22 +4293,29 @@ class Store:
         def hit(r, joins):
             if kind == "Address":
                 return (r["mac"] or "").upper().replace(":", "").startswith(hexv)
-            sig = tuple(r[k] for k in ("kind", "mac", "ssid", "name", "cid", "adv", "wps", "vie", "fp",
-                                       "frames", "probes", "joined", "net", "ch", "apch", "hidden"))
+            # (the maker alone needs none of the other details worked out)
+            sig = (r["mac"] or "")[:13] if kind == "Vendor" else (joins, self._detail_sig(r))
             got = memo.get(sig)
             if got is None:
                 if len(memo) >= MEMO_MAX:
                     memo.clear()
-                got = memo[sig] = any(t == kind and same(x) for t, x in self._feature_keys(r, joins))
+                if kind == "Vendor":
+                    v_ = self.vendors.for_mac(r["mac"])
+                    got = memo[sig] = bool(v_) and v_ != "(random)" and same(v_)
+                else:
+                    got = memo[sig] = any(t == kind and same(x) for t, x in self._feature_keys(r, joins))
             return got
 
+        # Only the rows that can match are read: one radio's, or one maker's addresses
+        only = ("" if kind == "Vendor" else f" AND mac LIKE '{':'.join(re.findall('..?', hexv))}%'" if kind == "Address"
+                else " AND kind = 'BLE'" if kind.startswith(("Bluetooth", "Microsoft")) else " AND kind = 'WIFI'")
         with self.db() as c:
             snaps = {m["id"]: m for m in self._marks(c, samples=True)}
             logs_joins = {i for i, m in snaps.items() if "phone_shed=" in (m["header"] or "")}
             best, heard, phone = {}, {}, False
             for l in c.execute("SELECT mark_id, kind, mac, rssi, ssid, name, cid, svc, adv, wps, vie, frames, probes, "
                                "joined, fp, alerted, addr, first_ms, net, ch, apch, hidden FROM lines "
-                               "WHERE kind IN ('WIFI','BLE')"):
+                               f"WHERE kind IN ('WIFI','BLE'){only}"):
                 m = snaps.get(l["mark_id"])
                 if m is None or (not l["alerted"] and since_start(l["first_ms"], m["uptime"])):
                     continue
@@ -4267,7 +4326,7 @@ class Store:
                     phone |= m["saw_effective"] in ("POLICE", "NOTHING") and _phone_type(l)
             stays, devices, drives = 0, set(), set()
             for r in c.execute("SELECT drive, kind, mac, start, ssid, name, cid, svc, adv, wps, vie, fp, frames, "
-                               "probes, joined, phone, addr, net, ch, apch, hidden FROM seen WHERE start >= ?",
+                               f"probes, joined, phone, addr, net, ch, apch, hidden FROM seen WHERE start >= ?{only}",
                                (SINCE_START_S,)):
                 if hit(r, True):
                     stays += 1

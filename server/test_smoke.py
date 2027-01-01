@@ -1331,6 +1331,52 @@ _mcp = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_mcp)
 assert set(_mcp.POLICE_HINTS) == set(_st.POLICE_HINTS), set(_st.POLICE_HINTS) ^ set(_mcp.POLICE_HINTS)
 _two = [{"drive": _st.CAR_SPAN + n} for n in range(30, 0, -1)] + [{"drive": n} for n in range(271, 241, -1)]
 assert [r["drive"] for r in _mcp.per_car(_two, 2)] == [_st.CAR_SPAN + 30, _st.CAR_SPAN + 29, 271, 270]   # both cars
+# the MCP answers in the owner's words: local times, drive labels in and out, and an unknown
+# filter is an error, not "nothing found"
+def _mcp_words():
+    import datetime as _dt, inspect as _insp
+    kinds = set(re.findall(r'\("([A-Z][^"]+)", [^"]', _insp.getsource(_st.Store._feature_keys)))
+    assert kinds == set(_mcp.KINDS), kinds ^ set(_mcp.KINDS)
+    assert _mcp.CAR_SPAN == _st.CAR_SPAN
+    C = _st.CAR_SPAN
+    al = [{"drive": C + 63, "time": "2026-07-02T03:30:00Z", "tier": "HIGH", "label": "Axon", "vendor": "Axon Enterprise"},
+          {"drive": 63, "time": "2026-07-01T12:00:00Z", "tier": "LOW", "label": "Zebra Device", "ssid": "CintasHandheld"},
+          {"drive": 64, "time": None, "tier": "LOW", "label": "Zebra Device"}]
+    def fake(path, raw=False, **q):
+        if path == "api/drives":
+            return [{"drive": C + 63, "car_name": "Accord", "own": 63, "label": "Accord 63", "first": "2026-07-02T03:00:00Z"},
+                    {"drive": 63, "car_name": "Element", "own": 63, "label": "Element 63", "first": "2026-07-01T12:00:00Z"}]
+        return {"alerts": [dict(a) for a in al]}
+    was = _mcp.get, _mcp.ZONE, dict(_mcp._cars)
+    _mcp.get, _mcp.ZONE = fake, _dt.timezone(_dt.timedelta(hours=-4), "EDT")
+    _mcp._cars.update(at=None, names={})
+    try:
+        def ask(**a):
+            return json.loads(_mcp.call("search_alerts", a))
+        one = ask(drive="accord 63")
+        assert one["count"] == 1 and one["alerts"][0]["drive_label"] == "Accord 63", one
+        assert one["alerts"][0]["time"] == "2026-07-01 23:30:00 EDT", one          # the evening before, where the car was
+        assert [a["drive"] for a in ask(drive="63")["alerts"]] == [63] and ask(car="ACCORD")["count"] == 1
+        assert ask(tier="police")["count"] == 1 and ask(q="cintas")["count"] == 1
+        day = ask(since="2026-07-01", until="2026-07-01")                         # a local day, its last evening included
+        assert day["count"] == 2 and "1 more" in day["no_time"], day
+        assert ask(since="2026-07-01 23:00")["count"] == 1 and "older_left_out" in ask(limit=1)
+        assert [r["label"] for r in json.loads(_mcp.call("list_drives", {"car": "Element"}))] == ["Element 63"]
+        for tool, args, says in (("search_alerts", {"tier": "RED"}, "HIGH"), ("search_alerts", {"drive": "Civic 4"}, "Accord"),
+                                 ("search_alerts", {"since": "soon"}, "YYYY-MM-DD"), ("get_drive", {"drive": "the last one"}, "label"),
+                                 ("signature_finder", {"kind": "Netwrk name"}, "Network name"),
+                                 ("backtest", {"kind": "address", "value": "x", "mode": "like"}, "substring")):
+            try:
+                _mcp.call(tool, args)
+            except ValueError as e:
+                assert says in str(e), (tool, args, e)
+            else:
+                raise AssertionError((tool, args))
+    finally:
+        _mcp.get, _mcp.ZONE = was[:2]
+        _mcp._cars.update(was[2])
+_mcp_words()
+print("MCP answers: local times, drive labels both ways, filters by car and day, unknown filters are errors")
 print("MCP police hints match the store's")
 
 # A drive older than the newest 30 has its capture health too, where one drive is looked at:

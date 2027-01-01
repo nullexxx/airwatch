@@ -745,7 +745,10 @@ page is left open with `AIRWATCH_UI_OPEN`);
 `AIRWATCH_HIDE_NEAR="lat,lon,feet"` replaces every position within that
 distance (default 1,500 ft) with "near-home" before Claude sees it - set it to
 your home if you'd rather not share it; `AIRWATCH_MAX_CHARS` caps each answer
-(default 60,000 characters). Whatever a tool returns is sent to Claude, just
+(default 60,000 characters). Answers give times in this computer's time zone
+(`AIRWATCH_TZ="America/New_York"` for another) and each drive's label, and the
+tools take a label ("Accord 63") wherever they take a drive number. The raw logs
+of `export_drives` stay in UTC. Whatever a tool returns is sent to Claude, just
 like an export you paste.
 
 ## Serial commands

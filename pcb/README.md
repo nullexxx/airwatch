@@ -115,8 +115,11 @@ and their unused pins connect to nothing, as the firmware expects.
 ## Before ordering or building
 
 - **Q1's pins are E, B, C**, left to right as you look at its flat face (the
-  silkscreen's straight side, towards R6). The emitter goes to ground. A 2N3904 or 2N2222A in TO-92 fits. A BC547 is
-  C-B-E and would go in backwards.
+  silkscreen's straight side, towards R6). The emitter goes to ground. A
+  **2N3904 or PN2222A** in TO-92 fits as drawn. A **P2N2222A** (often sold
+  simply as "2N2222A") and a BC547 are C-B-E, the other way round: fit one of
+  those turned half a turn, its flat face away from R6. Read the marking on the
+  part itself and check its datasheet.
 - **The diode types aren't printed, and there is no parts list.** My
   suggestions:
   - **D1 / D2: 1N5817,** the lowest-drop Schottky of its family. The helpers'
@@ -126,6 +129,13 @@ and their unused pins connect to nothing, as the firmware expects.
     Not a 1N4148: that one is fine for one LED but not for a strip, if one is
     ever fitted.
   - **D3: a 1N4148.**
+- **Only C1 has a value on the board.** My suggestions for the rest, all
+  ceramic (either way round), 2.54 mm between the legs:
+  - **C2, C3, C4** (5V at each XIAO): **10 µF, 16 V or more.** 0.1 µF also
+    works, but helps less during a Wi-Fi burst.
+  - **C5, C6** (3.3 V at the screen and the GPS): **0.1 µF (marked 104).**
+  - **C1** is an electrolytic, 470 µF and 10 V or more: its stripe (minus) goes
+    to GND.
 - **Silkscreen:** the part outlines, and the holes in letters like D and 0, are
   made by drawing a solid shape and then clearing its middle. A maker whose
   software ignores the clearing prints solid white blocks instead. Check that

@@ -11,7 +11,6 @@ where police sit, or that drove along with us, no longer counts.
 | Candidate | Backtest | Dec 25, 2026 | Why it's watched |
 |---|---|---|---|
 | Mobilogix Bluetooth `09E5` | Bluetooth company, exact | 3 of 20 police places; passing the same places without police: 0 of 22 | Vehicle tracker maker. Often faint, so unproven. |
-| Wi-Fi fingerprint `0D19C026` | Wi-Fi fingerprint, exact | 3 of 20 places, without police 0 of 37 | Several devices share it; what they are is unknown. |
 | HP Bluetooth service data `FDF7:01DA` | Bluetooth service data, exact | 3 of 20 places, **but without police there 5 of 17** | Weaker than first written here: heard at those places anyway. The plain `FDF7` service is everywhere. |
 | Knox Company `40:ED:98` | Address, prefix | police 1 of 25 sightings, samples 1 of 268 | Vehicle key vaults. Fire and EMS carry them too. Labelled now, not promoted: one searching for "govt" gets the GOVT rule's MAYBE as "Knox key vault" (Dec 29, 2026); the address alone still does not alert. |
 
@@ -24,6 +23,13 @@ presses, and a low rate in the full record (stays per hour).
 - **WNC `28:24:FF` ("Axon? (WNC)"):** 14 alerts by Dec 28, 2026, none at a police
   sighting; the one that named itself was a conference room display. MINOR (one
   tick) instead of MAYBE.
+
+## Dropped
+
+- **Wi-Fi fingerprint `0D19C026`:** at all three police places it was a CalAmp
+  router (`00:0A:99`), which already alerts by its address (below). On Dec 31,
+  2026: 3 of 26 police places, but 10 of 41 passes there without police, and
+  samples 14 of 372.
 
 ## Checked and kept (the backtester disagreed with a review)
 

@@ -11,6 +11,8 @@
 #include <cstdint>
 
 constexpr uint32_t DWELL_MS = 110;     // one beacon interval (102.4 ms) + the channel change; no Bluetooth sharing the radio here
+// A change that takes longer leaves less than a beacon interval of that stop (logged: c5_hop_slow=)
+constexpr uint32_t HOP_SLOW_US = DWELL_MS * 1000 - 102400;
 static const uint8_t BASE_CH[] = {36, 40, 44, 48, 149, 153, 157, 161};   // every round
 constexpr uint8_t    HALF_CH = 165;                                      // every other round
 // Radar (DFS) channels, in the order of their visits, three in two rounds: the ones with

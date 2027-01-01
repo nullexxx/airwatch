@@ -1900,13 +1900,15 @@ class Store:
                     e["health"] = True
                     h = e.setdefault(tag, {"heard": 0, "sent": 0, "lost": 0, "cut": 0, "down_s": 0, "gone": 0,
                                            "bad": 0, "setup": "ok", "chfail": 0, "chfail_ch": ""})
-                    for k in ("heard", "sent", "got", "lost", "cut", "down_s", "gone", "bad", "chfail"):
-                        if f"{tag}_{k}" not in d:      # got: newer firmware
+                    for k in ("heard", "sent", "got", "lost", "cut", "down_s", "gone", "bad", "chfail", "hops", "hop_slow"):
+                        if f"{tag}_{k}" not in d:      # got, hops: newer firmware
                             continue
                         try:
                             h[k] = max(h.get(k, 0), int(d[f"{tag}_{k}"]))
                         except ValueError:
                             pass
+                    if d.get(f"{tag}_hop_us", "").isdigit():     # an average: the last one covers the drive
+                        h["hop_us"] = int(d[f"{tag}_hop_us"])
                     if d.get(f"{tag}_setup", "ok") != "ok":
                         h["setup"] = d[f"{tag}_setup"]
                     chs = d.get(f"{tag}_chfail_ch", "-")

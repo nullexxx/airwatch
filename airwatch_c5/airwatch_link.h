@@ -19,7 +19,7 @@
 #include <string.h>
 
 constexpr uint32_t LINK_BAUD        = 2000000;   // short wires on one board: plenty of margin
-constexpr uint8_t  LINK_PROTO       = 4;         // bump when a message layout changes
+constexpr uint8_t  LINK_PROTO       = 5;         // bump when a message layout changes
 constexpr size_t   LINK_MAX_PAYLOAD = 1200;      // a whole beacon (36 + 1028 bytes), an update chunk
 constexpr size_t   LINK_OVERHEAD    = 8;         // sync 2 + type + role + len 2 + crc 2
 constexpr size_t   LINK_UPD_CHUNK   = 1024;      // firmware bytes per update frame
@@ -95,6 +95,10 @@ struct __attribute__((packed)) LinkStatus {
   // version 4 on:
   uint32_t chFail;           // 5 GHz: channel changes the radio refused while cycling (it stayed where it was)
   uint32_t chFailMask;       // ... which channels: bit i = LINK_5G_CHANNELS[i]
+  // version 5 on:
+  uint32_t hops;             // 5 GHz: channel changes made
+  uint32_t hopUs;            // ... the time they took, together
+  uint32_t hopSlow;          // ... those too slow for a whole beacon interval in that stop (HOP_SLOW_US)
 };
 
 // The 5 GHz board's channels, for LinkStatus.chFailMask (the board cycles these).
@@ -196,7 +200,7 @@ inline LinkFrameEnd linkFrameEnd(size_t got, uint16_t sigLen) {
 
 // LinkConfig.flags (a board that does not know a bit ignores it)
 constexpr uint8_t LINK_CFG_BT_CODED = 1;   // Bluetooth long range (Coded PHY) on
-constexpr uint8_t LINK_CFG_FAST     = 2;   // driving fast: devices are in range for a few seconds only
+constexpr uint8_t LINK_CFG_FAST     = 2;   // not sent since version 5 (driving fast: nothing used it any more)
 constexpr uint8_t LINK_CFG_BT_ACTIVE = 4;  // Bluetooth board: ask scannable devices for their extra data (BT_ACTIVE_SCAN)
 
 struct __attribute__((packed)) LinkConfig {

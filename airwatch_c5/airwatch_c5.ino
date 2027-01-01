@@ -186,12 +186,17 @@ static void onFrame(void* buf, wifi_promiscuous_pkt_type_t type) {
 // The channel frames are tagged with changes only once the radio has really
 // moved: a refused channel leaves it (and the tag) where it was.
 static bool setChannel(uint8_t ch) {
+  const uint32_t t0 = micros();
   const esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+  const uint32_t took = micros() - t0;
   if (err != ESP_OK) {
     static uint8_t warned = 0;
     if (warned < 5) { ++warned; Serial.printf("[5G] channel %u refused: %s\n", ch, esp_err_to_name(err)); }
     return false;
   }
+  ++hHops;
+  hHopUs += took;
+  if (took > HOP_SLOW_US) ++hHopSlow;
   curCh = ch;
   hChannel = ch;
   return true;
@@ -291,10 +296,12 @@ static void summary(uint32_t now) {
                 hConfigAt && static_cast<int32_t>(now - hConfigAt) < 12000 ? "connected" : "not heard",
                 AIRWATCH_BUILD, static_cast<unsigned>(ESP.getFreeHeap() / 1024));
   Serial.printf("[5G] driver check: without contents %lu (left out %lu), shorter than announced %lu, "
-                "other channel than tuned %lu, other type than the frame %lu | radar channels %s\n",
+                "other channel than tuned %lu, other type than the frame %lu | radar channels %s | channel change %lu us on average, %lu of %lu too slow\n",
                 static_cast<unsigned long>(frameCheck.empty), static_cast<unsigned long>(frameCheck.leftOut),
                 static_cast<unsigned long>(frameCheck.shorter), static_cast<unsigned long>(frameCheck.otherChannel),
-                static_cast<unsigned long>(frameCheck.otherType), dfsOn ? "on" : "off");
+                static_cast<unsigned long>(frameCheck.otherType), dfsOn ? "on" : "off",
+                static_cast<unsigned long>(hHops ? hHopUs / hHops : 0), static_cast<unsigned long>(hHopSlow),
+                static_cast<unsigned long>(hHops));
   if (ctrlOn)
     Serial.printf("[5G] control frames (bench): RTS %lu, Block Ack %lu, Block Ack request %lu, other %lu\n",
                   static_cast<unsigned long>(ctrlRts), static_cast<unsigned long>(ctrlBa),

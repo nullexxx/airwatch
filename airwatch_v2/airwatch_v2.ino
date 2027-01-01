@@ -1326,7 +1326,7 @@ struct LinkPeer {
   // Its capture over this drive (since this board started), loop() only, for
   // every mark and sample header: its own counters restart when it does, so
   // these add up the changes between its STATUS messages.
-  struct { uint32_t heard, sent, lost, cut, chFail, got; } tot{};
+  struct { uint32_t heard, sent, lost, cut, chFail, got, hops, hopUs, hopSlow; } tot{};
   uint32_t    prevGot = 0;
   uint32_t    chFailMask = 0;        // 5 GHz: channels refused this drive (bit i = LINK_5G_CHANNELS[i])
   LinkStatus  prev{};
@@ -1355,8 +1355,6 @@ volatile bool     linkUpdating   = false;       // a helper is being updated: it
 LinkUpdReply      linkReply{};                  // the last update reply (under linkMux)
 volatile uint8_t  linkReplyFrom  = 0;
 volatile uint32_t linkReplySeq   = 0;
-constexpr float    LINK_FAST_ON_MPH  = 45.0f;    // from here the 5 GHz board is told the car drives fast ...
-constexpr float    LINK_FAST_OFF_MPH = 38.0f;    // ... until below this
 constexpr uint32_t LINK_DOWN_MS  = 3000;        // no frame this long: that helper is gone
 #endif
 volatile uint32_t obsDrops         = 0;
@@ -4870,9 +4868,11 @@ static size_t logsOnBoard() {
 }
 
 // May ERASE go ahead? Not at the first asking while logs are here that were
-// never uploaded; at the second, within a minute.
-static bool eraseConfirmed(uint32_t now) {
-  static uint32_t askedAt = 0;
+// never uploaded; at the second, within a minute, from the same place: one asked
+// and cancelled on the web page is no first asking for the console.
+static bool eraseConfirmed(uint32_t now, bool web) {
+  static uint32_t asked[2] = {0, 0};
+  uint32_t& askedAt = asked[web ? 1 : 0];
   if (!AUTO_UPLOAD || logsOnBoard() == 0) return true;
   if (askedAt && !timeReached(now, askedAt + 60000UL)) { askedAt = 0; return true; }
   askedAt = now ? now : 1;
@@ -6437,18 +6437,9 @@ static bool linkSend(uint8_t role, uint8_t type, const void* a, size_t aLen,
   return Serial2.write(out, n) == n;
 }
 
-// Driving fast (GPS): the 5 GHz board then visits the radar channels less often.
-// Two limits, so a speed around one does not flip it; no GPS fix: not fast.
-static bool linkFastDrive(uint32_t now) {
-  static bool fast = false;
-  fast = gpsFixFresh(now) && gps.speedMph >= (fast ? LINK_FAST_OFF_MPH : LINK_FAST_ON_MPH);
-  return fast;
-}
-
 static void linkSendConfig() {
   LinkConfig c{};
-  c.flags = (btCodedOn ? LINK_CFG_BT_CODED : 0) | (BT_ACTIVE_SCAN ? LINK_CFG_BT_ACTIVE : 0) |
-            (linkFastDrive(millis()) ? LINK_CFG_FAST : 0);
+  c.flags = (btCodedOn ? LINK_CFG_BT_CODED : 0) | (BT_ACTIVE_SCAN ? LINK_CFG_BT_ACTIVE : 0);
   c.focus5g = focus5gChannel;
   linkSend(LINK_ROLE_ALL, LINK_CONFIG, &c, sizeof(c));
 }
@@ -6567,6 +6558,9 @@ static void linkHealthTick(LinkPeer& p, bool up, uint32_t now) {
       add(p.tot.lost, st.dropped, p.prev.dropped);
       add(p.tot.cut, st.cut, p.prev.cut);
       add(p.tot.chFail, st.chFail, p.prev.chFail);
+      add(p.tot.hops, st.hops, p.prev.hops);
+      add(p.tot.hopUs, st.hopUs, p.prev.hopUs);
+      add(p.tot.hopSlow, st.hopSlow, p.prev.hopSlow);
       p.tot.got += got - p.prevGot;        // well under tot.sent: lost on the wire, which nothing counted
     }
     p.prevGot = got;
@@ -6602,6 +6596,9 @@ static void linkHealthPrint(Print& f, const LinkPeer& p, const char* tag, uint32
     for (size_t i = 0; i < sizeof(LINK_5G_CHANNELS); ++i)
       if (p.chFailMask & (1UL << i)) { f.printf("%s%u", any ? "," : "", static_cast<unsigned>(LINK_5G_CHANNELS[i])); any = true; }
     if (!any) f.print('-');
+    if (p.tot.hops)                    // how long a channel change takes, and how many cost their stop a beacon
+      f.printf(" %s_hops=%lu %s_hop_us=%lu %s_hop_slow=%lu", tag, static_cast<unsigned long>(p.tot.hops),
+               tag, static_cast<unsigned long>(p.tot.hopUs / p.tot.hops), tag, static_cast<unsigned long>(p.tot.hopSlow));
   }
 }
 
@@ -7331,7 +7328,7 @@ static void runCommand(const char* cmd, bool fromWeb) {
     if (fromWeb) Console.println(F("[LOG] The alert journal is on the Marks tab"));
     else         printJournal();
   } else if (strcmp(cmd, "ERASE") == 0) {
-    if (eraseConfirmed(millis())) eraseMarkLog();
+    if (eraseConfirmed(millis(), fromWeb)) eraseMarkLog();
     else Console.printf("[LOG] %lu KB of logs have not been uploaded and would be lost. Type ERASE again within a "
                         "minute to erase them anyway\n", static_cast<unsigned long>((logsOnBoard() + 1023) / 1024));
   } else if (strcasecmp(cmd, "e") == 0) {
@@ -7825,7 +7822,7 @@ function render(){const q=$('#q').value.trim().toLowerCase(),box=$('#marks');box
 $('#q').oninput=render;$('#reload').onclick=loadMarks;
 $('#erase').onclick=async()=>{const v=prompt('This deletes every saved mark and note. Download first if you want a copy.\nType ERASE to confirm:');
  if(v!=='ERASE')return;const go=()=>fetch('/erase',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-AirWatch':'1'},body:'confirm=ERASE'});
- let r=await go();if(r.status==409){if(!confirm(await r.text()))return;r=await go()}
+ let r=await go();while(r.status==409){if(!confirm(await r.text()))return;r=await go()}
  alert(r.status==401?'Needs the web password (WEB_USER / WEB_PASSWORD). In road access the sign-in window may not ask for it: open this page in the phone’s browser.':await r.text());loadMarks()};
 // ---- alert journal ----
 let jLoaded=false,JR=[];
@@ -8194,7 +8191,7 @@ static void webErase() {
   if (!webAuthAdmin()) return;
 #if ENABLE_MARK_LOG
   if (webServer.arg("confirm") == "ERASE") {
-    if (!eraseConfirmed(millis())) {
+    if (!eraseConfirmed(millis(), true)) {
       char say[128];
       snprintf(say, sizeof(say), "%lu KB of logs have not been uploaded and would be lost. Erase them anyway?",
                static_cast<unsigned long>((logsOnBoard() + 1023) / 1024));

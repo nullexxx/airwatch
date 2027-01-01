@@ -1305,16 +1305,17 @@ WIFI 11:22:33:44:55:66 frames=B ch=40 rssi=-70 secs=2 ago=100ms first=900ms ssid
         f.write("#SAMPLE drive=30 n=1 type=NO_ALERT uptime=600s heard=0 time=2026-11-26T11:00:00Z ble=on "
                 "wifi_rearms=2 wifi_rearm_fail=1 wifi_rearm_step=callback wifi_ch_err=1 bt_board=off c5_board=c1.0001 "
                 "c5_heard=900 c5_sent=800 c5_lost=0 c5_cut=0 c5_down_s=0 c5_gone=0 c5_bad=0 c5_setup=ok "
-                "c5_chfail=4 c5_chfail_ch=52,100 loop_stack=9000\n"
+                "c5_chfail=4 c5_chfail_ch=52,100 c5_hops=900 c5_hop_us=4100 c5_hop_slow=9 loop_stack=9000\n"
                 "#SAMPLE drive=30 n=2 type=NO_ALERT uptime=900s heard=0 time=2026-11-26T11:05:00Z ble=on "
                 "wifi_rearms=2 wifi_rearm_fail=1 wifi_rearm_step=callback wifi_ch_err=1 bt_board=off c5_board=c1.0001 "
                 "c5_heard=990 c5_sent=880 c5_lost=0 c5_cut=0 c5_down_s=0 c5_gone=0 c5_bad=0 c5_setup=ok "
-                "c5_chfail=6 c5_chfail_ch=52,64,100 loop_stack=1500\n")
+                "c5_chfail=6 c5_chfail_ch=52,64,100 c5_hops=3600 c5_hop_us=2900 c5_hop_slow=12 loop_stack=1500\n")
     s5c = Store(d, Vendors(d, log=lambda *a: None), log=lambda *a: None)
     s5c.ingest_all()
     h30 = {e["drive"]: e for e in s5c.drops()}[30]
     assert h30["loop_stack"] == 1500 and hd[21]["loop_stack"] is None, h30       # the lowest; older firmware: not known
     assert h30["c5"]["chfail"] == 6 and h30["c5"]["chfail_ch"] == "52,64,100", h30["c5"]
+    assert (h30["c5"]["hops"], h30["c5"]["hop_us"], h30["c5"]["hop_slow"]) == (3600, 2900, 12), h30["c5"]
     assert any("could not tune to channels 52,64,100" in w for w in h30["incomplete"]), h30["incomplete"]
     assert any("could not be fully restarted" in w and "callback" in w for w in h30["incomplete"]), h30["incomplete"]
     mv = {m["mac"]: m for m in s5.moves(min_places=1)}
